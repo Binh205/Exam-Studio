@@ -52,6 +52,13 @@ else {
     handle('exam:read', () => database.read());
     handle('exam:write', (revision, data) => database.write(revision, data));
     handle('exam:open-data-folder', () => shell.openPath(directory));
+    handle('exam:open-feedback', url => {
+      const issueForm = 'https://github.com/Binh205/Exam-Studio/issues/new?';
+      if (typeof url !== 'string' || !url.startsWith(issueForm) || url.length > 2000 || /[\x00-\x1f\x7f]/.test(url)) {
+        throw new Error('Địa chỉ gửi góp ý không hợp lệ.');
+      }
+      return shell.openExternal(url);
+    });
     await createWindow();
     app.on('activate', () => { if (!window) void createWindow(); });
   }).catch(error => {

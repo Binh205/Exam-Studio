@@ -130,6 +130,7 @@ test('Tauri renderer bridge imports, resumes, and submits through SQLite without
     await first.click('start');
     await first.click('answer', '[data-index="0"]');
     second = await openApp(undefined, false, bridge, true);
+    await second.click('resume');
     assert.equal(second.w.document.querySelector('.answer[aria-pressed="true"]')?.id, 'answer-0');
     await second.click('submit');
     await second.click('confirm-submit');
@@ -257,6 +258,7 @@ test('exam presets survive reopening and preflight names overlapping groups', as
     await app.click('save-exam-preset');
 
     reopened = await openApp(app.factory);
+    await reopened.click('navigate', '[data-view="setup"]');
     await reopened.click('exam-presets');
     await reopened.click('apply-exam-preset');
     assert.equal(reopened.w.document.querySelector<HTMLInputElement>('#duration')!.value, '17');
@@ -342,6 +344,7 @@ test('practice locks choices, persists progress across reload and submits at dea
     assert.equal(first.w.document.querySelectorAll('.answer:not([disabled])').length, 0);
     first.dom.window.close();
     second = await openApp(first.factory, true);
+    await second.click('resume');
     assert.equal(second.w.document.querySelector('details.palette-details')!.hasAttribute('open'), false);
     assert.ok(second.w.document.querySelector('.mobile-submit [data-action="submit"]'));
     assert.equal(second.w.document.querySelector('.answer[aria-pressed="true"]')!.getAttribute('data-index'), '0');
@@ -488,6 +491,7 @@ test('generation errors locate off-page questions and survive reopening the noti
   const first = await openApp(undefined, false, bridge);
   let second: Awaited<ReturnType<typeof openApp>> | undefined;
   try {
+    await first.click('navigate', '[data-view="setup"]');
     first.change('#question-count', '22');
     await first.click('start'); await first.click('start');
     assert.equal(db.read().active, null);
@@ -578,10 +582,10 @@ test('practice colors incorrect answers immediately and result offers both desti
     await app.click('answer', `[data-index="${active.questions[1].answer}"]`);
     assert.ok(app.w.document.querySelector('.palette-item.current.correct'));
     await app.click('submit'); await app.click('confirm-submit');
-    assert.ok(app.w.document.querySelector('.result-navigation [data-action="go-setup"]'));
+    assert.ok(app.w.document.querySelector('.result-navigation [data-action="home"]'));
     assert.ok(app.w.document.querySelector('.result-navigation [data-action="go-history"]'));
-    await app.click('go-setup');
-    assert.ok(app.w.document.querySelector('.setup-layout'));
+    await app.click('home', '.primary');
+    assert.equal(app.w.document.querySelector('nav [aria-current="page"]')?.getAttribute('data-view'), 'dashboard');
   } finally { app.dom.window.close(); }
 });
 
@@ -598,6 +602,7 @@ test('duration preferences are stored separately per mode and restored through S
     app.change('[data-setting="mode"][value="practice"]', 'practice');
     await app.click('preset-duration', '[data-minutes="0"]');
     reload = await openApp(undefined, false, bridge);
+    await reload.click('navigate', '[data-view="setup"]');
     assert.equal(reload.w.document.querySelector<HTMLInputElement>('#duration')!.value, '120');
     reload.change('[data-setting="mode"][value="practice"]', 'practice');
     assert.equal(reload.w.document.querySelector<HTMLInputElement>('#duration')!.value, '0');
@@ -616,7 +621,8 @@ test('bank editing preserves question IDs, creation dates and completed snapshot
     await app.click('start'); await app.click('submit'); await app.click('confirm-submit');
     const history = (await app.stored()).history;
     const original = (await app.stored()).subjects[0];
-    await app.click('go-setup');
+    await app.click('home');
+    await app.click('navigate', '[data-view="setup"]');
     await app.click('choose-subject');
     const search = app.w.document.querySelector<HTMLInputElement>('#catalog-search')!;
     search.value = 'không tồn tại'; search.dispatchEvent(new app.w.Event('input', { bubbles: true }));
@@ -657,6 +663,7 @@ test('concurrent tabs retain both answers and submission creates a single histor
     await first.click('start');
     const before = (await first.stored()).active!;
     second = await openApp(first.factory);
+    await second.click('resume');
     await second.click('next');
     await Promise.all([
       first.click('answer', `[data-index="${before.questions[0].answer}"]`),

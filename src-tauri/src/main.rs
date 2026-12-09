@@ -51,6 +51,17 @@ fn open_data_folder(app: tauri::AppHandle, desktop: State<'_, Desktop>) -> Resul
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn open_feedback(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    const ISSUE_FORM: &str = "https://github.com/Binh205/Exam-Studio/issues/new?";
+    if !url.starts_with(ISSUE_FORM) || url.len() > 2000 || url.chars().any(char::is_control) {
+        return Err("Địa chỉ gửi góp ý không hợp lệ.".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopSettings {
@@ -178,6 +189,7 @@ fn main() {
             read_workspace,
             write_workspace,
             open_data_folder,
+            open_feedback,
             desktop_settings,
             choose_data_directory,
             set_data_directory,

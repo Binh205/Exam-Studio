@@ -11,6 +11,7 @@ interface DesktopBridge {
   read(): Promise<AppData>;
   write(revision: number, data: AppData): Promise<boolean>;
   openDataFolder(): Promise<string>;
+  openFeedback?(url: string): Promise<void>;
 }
 
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {

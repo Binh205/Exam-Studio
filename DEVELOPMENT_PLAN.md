@@ -1,6 +1,6 @@
 # Exam Studio — Kế hoạch phát triển
 
-Cập nhật ngày 10/12/2026. Kế hoạch bắt đầu từ bản Windows x64 0.4.2 và chỉ giữ các việc còn mở.
+Cập nhật ngày 10/12/2026. Kế hoạch bắt đầu từ bản Windows x64 0.4.3 và chỉ giữ các việc còn mở.
 
 ## P0 — Bảo vệ dữ liệu (tạm hoãn)
 
@@ -10,7 +10,7 @@ Cập nhật ngày 10/12/2026. Kế hoạch bắt đầu từ bản Windows x64 
 
 ## P1 — Đề giấy và kết quả
 
-- [ ] Tạo bản nháp độc lập để xem trước, giữ nguyên câu hỏi và số liệu giữa bản xem, bản PDF và bản in. Hỗ trợ A4, chuyển trang, thu phóng và chọn xuất đề, đáp án hoặc lời giải.
+- [ ] Thêm xuất PDF và in từ bản xem trước A4. Dùng lại bản nháp và nội dung đã chọn (đề, đáp án hoặc lời giải) để giữ nguyên thứ tự câu và số liệu.
 - [ ] Lưu đề sau khi ghi PDF thành công hoặc hệ điều hành nhận lệnh in. Khi in lỗi hoặc bị hủy, giữ bản nháp để người dùng thử lại. Khi đóng bản xem trước chưa xuất, bỏ bản nháp.
 - [ ] Kiểm tra bố cục offline với nội dung dài, dấu tiếng Việt, công thức, code và ảnh. Nghiệm thu trên Windows trước.
 - [ ] Sau khi xuất đề ổn định, cho nhập kết quả đề giấy theo mã đề và tách nguồn **Đề giấy** trong Dashboard. Chỉ tính tỷ lệ đúng theo chủ đề khi kết quả có dữ liệu đến từng câu.
@@ -29,4 +29,4 @@ Cập nhật ngày 10/12/2026. Kế hoạch bắt đầu từ bản Windows x64 
 ## Cách cập nhật kế hoạch
 
 - Chốt tiêu chí nghiệm thu khi bắt đầu từng mục. Xóa mục đã hoàn tất và ghi kết quả trong ghi chú phát hành khi cần.
-- Tiếp tục từ nhóm Đề giấy và kết quả. Xem lại nhóm bảo vệ dữ liệu khi quay lại công việc phát hành.
+- Tiếp tục với xuất PDF và in trong nhóm Đề giấy và kết quả. Xem lại nhóm bảo vệ dữ liệu khi quay lại công việc phát hành.

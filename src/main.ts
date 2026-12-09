@@ -14,7 +14,8 @@ import { average, dashboardResults, dateRange, inRange, previousRange, topicResu
 hljs.registerLanguage('rust', rust);
 const root = document.querySelector<HTMLDivElement>('#app')!;
 let data: AppData = emptyData();
-let view: 'setup' | 'bank' | 'history' | 'dashboard' | 'exam' | 'review' = 'setup';
+const mainViews = { dashboard: 'Dashboard', setup: 'Tạo đề', bank: 'Ngân hàng', history: 'Lịch sử', feedback: 'Góp ý' } as const;
+let view: keyof typeof mainViews | 'exam' | 'review' = 'dashboard';
 let reviewReturn: 'history' | 'dashboard' = 'history';
 let subjectId = '';
 let reviewId = '';
@@ -27,6 +28,9 @@ let historySubjectId = '';
 let historyMode = 'all';
 let historyRange: DateRange | null = null;
 let dashboardSubjectId = '';
+let topicResultSubjectId = '';
+let topicResultPage = 0;
+const topicsPerPage = 6;
 let dashboardMode: ResultMode = 'exam';
 let dashboardPeriod = '30';
 let dashboardFrom = '';
@@ -39,6 +43,10 @@ let topicDraft = new Set<string>();
 let naming: { kind: 'subject' | 'topic'; sourceId: string; subjectId: string; name: string; targetId: string } | null = null;
 let deletingSubject: { id: string; name: string; signature: string } | null = null;
 let bankPage = 0;
+let historyPage = 0;
+const pageSizes = [10, 20, 50];
+let bankPageSize = preferredPageSize('bank');
+let historyPageSize = preferredPageSize('history');
 let busy = false;
 let rememberDuration = true;
 let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
@@ -85,12 +93,17 @@ function preference(key: string, fallback: string): string {
 function setPreference(key: string, value: string) {
   try { localStorage.setItem(`exam-studio-${key}`, value); } catch { /* Session preferences still work. */ }
 }
+function preferredPageSize(list: 'bank' | 'history'): number {
+  const size = Number(preference(`${list}-page-size`, '20'));
+  return pageSizes.includes(size) ? size : 20;
+}
 function esc(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 function icon(name: string): string {
   const paths: Record<string, string> = {
     setup: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+    feedback: '<path d="M4 5h16v11H9l-5 4zM8 9h8m-8 3h5"/>',
     bank: '<path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v15c-3-1-6-1-9 1-3-2-6-2-9-1zM12 6v15"/>',
     history: '<path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7M12 7v5l3 2"/>',
     dashboard: '<path d="M3 3v18h18M6 15l5-5 4 2 5-7"/>',
@@ -209,15 +222,15 @@ function render() {
   root.innerHTML = `
     <a class="skip-link" href="#main">Đến nội dung</a>
     <header class="app-header"><div class="header-inner">
-      <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Tạo đề">
+      <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Trang chủ">
         ${desktop ? `<img class="logo-desktop" src="${import.meta.env.BASE_URL}logo-desktop.png" alt=""><span>Exam Studio</span>` : `
         <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
         <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">`}
       </a>
-      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${(['setup', 'bank', 'history', 'dashboard'] as const).map(v => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${{ setup: 'Tạo đề', bank: 'Ngân hàng', history: 'Lịch sử', dashboard: 'Dashboard' }[v]}</span></button>`).join('')}</nav>`}
+      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
       <div class="header-actions">${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
     </div></header>
-    <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : examView(view === 'review')}</main>
+    <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : view === 'feedback' ? feedbackView() : examView(view === 'review')}</main>
     ${inExam ? '' : `<footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
   if (focusId) {
     const next = document.getElementById(focusId) as HTMLInputElement | null;
@@ -230,6 +243,71 @@ function render() {
 
 function pageHeading(title: string, subtitle: string, actions = ''): string {
   return `<div class="page-heading"><div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
+}
+const feedbackTypes = { bug: 'Báo lỗi', feature: 'Đề xuất tính năng', other: 'Góp ý khác' };
+const emptyFeedback = () => ({ type: 'bug' as keyof typeof feedbackTypes, title: '', description: '', steps: '' });
+let feedbackDraft = loadFeedbackDraft();
+
+function loadFeedbackDraft(): ReturnType<typeof emptyFeedback> {
+  try {
+    const { type, title, description, steps } = JSON.parse(preference('feedback-draft', '{}'));
+    if (Object.hasOwn(feedbackTypes, type) && typeof title === 'string' && typeof description === 'string' && typeof steps === 'string') {
+      return { type, title, description, steps };
+    }
+  } catch { /* Start with an empty draft if the stored draft is unreadable. */ }
+  return emptyFeedback();
+}
+
+function saveFeedbackDraft() {
+  setPreference('feedback-draft', JSON.stringify(feedbackDraft));
+  const error = document.getElementById('feedback-error');
+  if (error) error.hidden = true;
+}
+
+function feedbackView(): string {
+  return `${pageHeading('Góp ý', 'Báo lỗi, đề xuất tính năng hoặc gửi ý kiến về Exam Studio.')}
+    <section class="panel feedback-panel" aria-label="Soạn góp ý">
+      <label>Loại góp ý<select id="feedback-type">${Object.entries(feedbackTypes).map(([value, label]) =>
+        `<option value="${value}"${selected(value, feedbackDraft.type)}>${label}</option>`).join('')}</select></label>
+      <label>Tiêu đề<input id="feedback-title" maxlength="120" required value="${esc(feedbackDraft.title)}"></label>
+      <label>Nội dung<textarea id="feedback-description" maxlength="6000" required placeholder="${feedbackDraft.type === 'bug' ? 'Chuyện gì xảy ra và bạn mong đợi điều gì?' : 'Bạn muốn thay đổi điều gì và vì sao?'}">${esc(feedbackDraft.description)}</textarea></label>
+      ${feedbackDraft.type === 'bug' ? `<label>Các bước tái hiện (không bắt buộc)<textarea id="feedback-steps" maxlength="3000" placeholder="Bạn đã thao tác thế nào trước khi gặp lỗi?">${esc(feedbackDraft.steps)}</textarea></label>` : ''}
+      <p class="hint">Bản nháp được lưu trên thiết bị này. Issue trên GitHub là công khai. Hãy bỏ thông tin cá nhân và dữ liệu ngân hàng đề trước khi gửi.</p>
+      <div id="feedback-error" class="inline-error" role="alert" hidden></div>
+      <div class="feedback-actions">${button('clear-feedback', 'Xóa bản nháp')}${button('preview-feedback', 'Xem trước', 'primary')}</div>
+    </section>`;
+}
+
+function feedbackPreview() {
+  const { type, title, description, steps } = feedbackDraft;
+  if (!title.trim() || !description.trim()) {
+    const error = document.getElementById('feedback-error')!;
+    error.textContent = 'Nhập tiêu đề và nội dung góp ý.';
+    error.hidden = false;
+    document.getElementById(title.trim() ? 'feedback-description' : 'feedback-title')?.focus();
+    return;
+  }
+  const issueTitle = `[${feedbackTypes[type]}] ${title.trim()}`;
+  const sections = [`### Mô tả\n\n${description.trim()}`];
+  if (type === 'bug' && steps.trim()) sections.push(`### Các bước tái hiện\n\n${steps.trim()}`);
+  sections.push(`### Phiên bản\n\nExam Studio ${appVersion}`);
+  const body = sections.join('\n\n');
+  const url = new URL('https://github.com/Binh205/Exam-Studio/issues/new');
+  url.searchParams.set('title', issueTitle);
+  url.searchParams.set('body', body);
+  // Keep the browser launch URL short. The preview always contains the full report.
+  const needsPaste = url.href.length > 2000;
+  if (needsPaste) url.searchParams.delete('body');
+  const open = window.__TAURI__ || window.examDesktop?.openFeedback
+    ? button('open-feedback', 'Mở GitHub Issues', 'primary', `data-url="${esc(url.href)}"`)
+    : `<a class="button primary" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">Mở GitHub Issues</a>`;
+  showDialog('Xem trước góp ý', `<div class="feedback-preview">
+    <p class="hint">Đăng nhập GitHub và bấm tạo issue để gửi.</p>
+    ${needsPaste ? '<p class="hint">Nội dung dài. Hãy sao chép nội dung rồi dán vào ô mô tả trên GitHub.</p>' : ''}
+    <label>Tiêu đề<input readonly value="${esc(issueTitle)}"></label>
+    <label>Nội dung Markdown<textarea id="feedback-preview-body" readonly>${esc(body)}</textarea></label>
+    <div id="modal-error" role="alert"></div></div>`,
+  button('close-dialog', 'Sửa lại') + button('copy-feedback', 'Sao chép nội dung') + open, true);
 }
 function emptyState(title: string, text: string, actions: string, symbol = 'bank'): string {
   return `<section class="empty-state"><div class="empty-icon">${icon(symbol)}</div><h2>${title}</h2><p>${text}</p><div class="empty-actions">${actions}</div></section>`;
@@ -274,7 +352,7 @@ function openIssueQuestion(issue: QuestionIssue, edit: boolean, fromNotice = fal
   subjectId = target.subject.id;
   view = 'bank';
   resetFilters();
-  bankPage = Math.floor(target.subject.questions.indexOf(target.question) / 20);
+  bankPage = Math.floor(target.subject.questions.indexOf(target.question) / bankPageSize);
   render();
   const card = document.getElementById(`bank-question-${target.question.id}`);
   card?.classList.add('bank-card-target');
@@ -364,7 +442,7 @@ function setupView(): string {
     <label>Thời gian làm bài <span class="meta">(phút)</span><input id="duration" type="number" min="0" max="600" value="${settings.duration}" data-setting="duration"><span class="hint">Nhập số phút hoặc chọn mốc bên dưới. Giá trị 0 là không giới hạn.</span></label>${durationPresets()}
     <label class="switch-row"><span>Trộn thứ tự câu hỏi</span><input type="checkbox" role="switch" data-setting="shuffleQuestions"${checked(settings.shuffleQuestions)}></label>
     <label class="switch-row"><span>Trộn thứ tự đáp án</span><input type="checkbox" role="switch" data-setting="shuffleOptions"${checked(settings.shuffleOptions)}></label>
-    <div class="exam-summary"><span>Tổng số câu</span><strong>${total}<small> câu</small></strong></div>${button('start', `${icon('play')} Bắt đầu làm bài`, 'primary full', data.active ? 'disabled title="Hãy hoàn thành hoặc bỏ bài đang làm trước"' : !pool.length ? 'disabled' : '')}<span class="hint center">Bài làm được tự động lưu.</span></aside></div>${setupErrors()}`;
+    <div class="exam-summary"><span>Tổng số câu</span><strong>${total}<small> câu</small></strong></div>${button('start', `${icon('play')} Bắt đầu làm bài`, 'primary full', data.active ? 'disabled title="Hãy hoàn thành hoặc bỏ bài đang làm trước"' : !pool.length ? 'disabled' : '')}<span class="hint center">Bài làm được tự động lưu.</span>${button('preview-paper', 'Xem trước đề giấy', 'secondary full', !pool.length ? 'disabled' : '')}</aside></div>${setupErrors()}`;
 }
 
 function examPresetsDialog() {
@@ -390,19 +468,32 @@ function editExamPresetDialog(preset?: ExamPreset) {
     button('exam-presets', 'Quay lại') + button('save-exam-preset', 'Lưu mẫu', 'primary', `data-id="${esc(preset?.id)}"`));
 }
 
-function subjectSelect(_id: string): string {
-  return button('choose-subject', `${icon('bank')} ${esc(currentSubject()?.name ?? 'Chọn môn học')}`, 'secondary');
+function bankSubjectPicker(): string {
+  return button('choose-subject', `${icon('bank')} ${esc(currentSubject()?.name ?? 'Chọn môn học')}`, 'bank-subject-picker', 'aria-haspopup="dialog"');
+}
+function pageSizePicker(list: 'bank' | 'history', size: number): string {
+  return `<label class="page-size">Mục mỗi trang<select id="${list}-page-size">${pageSizes.map(value =>
+    `<option value="${value}"${selected(value, size)}>${value}</option>`).join('')}</select></label>`;
+}
+function pageNavigation(list: 'bank' | 'history', page: number, pages: number): string {
+  if (pages <= 1) return '';
+  return `<nav class="pagination list-pagination" aria-label="${list === 'bank' ? 'Trang ngân hàng câu hỏi' : 'Trang lịch sử'}">
+    ${button(`${list}-prev`, 'Trang trước', 'secondary', page === 0 ? 'disabled' : '')}
+    <span role="status">Trang ${page + 1} / ${pages}</span>
+    ${button(`${list}-next`, 'Trang sau', 'secondary', page === pages - 1 ? 'disabled' : '')}
+  </nav>`;
 }
 function bankView(): string {
   const subject = currentSubject();
   if (!subject) return pageHeading('Ngân hàng câu hỏi', 'Quản lý môn học và tài liệu của bạn.', button('choose-subject', 'Môn học', 'primary')) + emptyState('Ngân hàng đang trống', 'Tạo môn học hoặc nạp ngân hàng câu hỏi JSON.', button('choose-subject', 'Tạo môn học', 'primary') + button('import', `${icon('upload')} Nạp JSON`));
-  const topics = topicsOf(subject).map(topic => topic.name);
   const filtered = subject.questions.filter(q => (selectedTopics === null || selectedTopics.includes(q.topic)) && (difficultyFilter === '*' || q.difficulty === difficultyFilter) && `${q.id} ${q.question} ${q.code} ${q.topic} ${q.explanation}`.toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
-  bankPage = Math.max(0, Math.min(bankPage, Math.ceil(filtered.length / 20) - 1));
-    return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('export-subject', `${icon('download')} Xuất JSON`) + button('import', `${icon('upload')} Nạp JSON`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
-    <section class="panel bank-toolbar"><div class="toolbar-main">${subjectSelect('bank-subject')}<label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label></div><div class="toolbar-filters">${button('choose-topics', `Chủ đề · ${selectedTopics === null ? 'Tất cả' : selectedTopics.length + ' đã chọn'}`, 'secondary')}<select id="difficulty-filter" aria-label="Lọc độ khó"><option value="*">Tất cả độ khó</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, difficultyFilter)}>${v}</option>`).join('')}</select><span class="meta">${filtered.length} / ${subject.questions.length} câu</span></div></section>
-    <div class="bank-list">${filtered.length ? filtered.slice(bankPage * 20, (bankPage + 1) * 20).map((q, i) => bankCard(q, bankPage * 20 + i + 1)).join('') : emptyState('Chưa tìm thấy câu phù hợp', 'Thử từ khóa khác hoặc xóa bộ lọc.', button('reset-filters', 'Xóa bộ lọc'))}</div>
-    ${filtered.length > 20 ? `<div class="pagination">${button('bank-prev', 'Trang trước', 'secondary', bankPage === 0 ? 'disabled' : '')}<span>Trang ${bankPage + 1} / ${Math.ceil(filtered.length / 20)}</span>${button('bank-next', 'Trang sau', 'secondary', (bankPage + 1) * 20 >= filtered.length ? 'disabled' : '')}</div>` : ''}`;
+  const pages = Math.max(1, Math.ceil(filtered.length / bankPageSize));
+  bankPage = Math.max(0, Math.min(bankPage, pages - 1));
+  const first = bankPage * bankPageSize;
+  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('export-subject', `${icon('download')} Xuất JSON`) + button('import', `${icon('upload')} Nạp JSON`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
+    <section class="panel bank-toolbar"><div class="toolbar-main">${bankSubjectPicker()}<label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label></div><div class="toolbar-filters">${button('choose-topics', `Chủ đề · ${selectedTopics === null ? 'Tất cả' : selectedTopics.length + ' đã chọn'}`, 'secondary')}<select id="difficulty-filter" aria-label="Lọc độ khó"><option value="*">Tất cả độ khó</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, difficultyFilter)}>${v}</option>`).join('')}</select><span class="meta">${filtered.length} / ${subject.questions.length} câu</span>${pageSizePicker('bank', bankPageSize)}</div></section>
+    <div class="bank-list">${filtered.length ? filtered.slice(first, first + bankPageSize).map((q, i) => bankCard(q, first + i + 1)).join('') : emptyState('Chưa tìm thấy câu phù hợp', 'Thử từ khóa khác hoặc xóa bộ lọc.', button('reset-filters', 'Xóa bộ lọc'))}</div>
+    ${pageNavigation('bank', bankPage, pages)}`;
 }
 const previews = new Map<string, Question>();
 function displayQuestion(q: Question): Question {
@@ -449,6 +540,84 @@ function questionBody(q: Question, controls = true): string {
   return `<div class="question-text">${questionProse(q, q.question, controls)}</div>${extra}`;
 }
 
+type PaperContent = 'exam' | 'answers' | 'solutions';
+
+function paperMarkup(draft: Attempt, content: PaperContent): string {
+  const title = { exam: 'Đề giấy', answers: 'Đáp án', solutions: 'Lời giải' }[content];
+  const minutes = draft.deadline === null ? 0 : (draft.deadline - draft.startedAt) / 60000;
+  const header = `<header class="paper-header"><h3>${title} · ${esc(draft.subject)}</h3>
+    <p>${draft.questions.length} câu · ${minutes ? `${minutes} phút` : 'Không giới hạn thời gian'}</p>
+    ${content === 'exam' ? '<p>Họ và tên: ................................................................</p>' : ''}</header>`;
+  if (content === 'answers') {
+    return header + `<ol class="paper-answers">${draft.questions.map(q => `<li>${String.fromCharCode(65 + q.answer)}</li>`).join('')}</ol>`;
+  }
+  return header + draft.questions.map((q, index) => `<section class="paper-question">
+    <h4>Câu ${index + 1}</h4>${questionBody(q, false)}
+    <ol type="A">${q.options.map((option, choice) =>
+      `<li>${questionProse(q, option)}${content === 'solutions' && choice === q.answer ? ' <strong>(Đáp án đúng)</strong>' : ''}</li>`).join('')}</ol>
+    ${content === 'solutions' && q.explanation.trim() ? `<p class="paper-explanation"><strong>Giải thích:</strong> ${questionProse(q, q.explanation)}</p>` : ''}
+    </section>`).join('');
+}
+
+function paperPreview(draft: Attempt) {
+  showDialog('Xem trước đề giấy', `<div class="paper-toolbar">
+    <label>Nội dung<select id="paper-content"><option value="exam">Đề</option><option value="answers">Đáp án</option><option value="solutions">Lời giải</option></select></label>
+    <label>Thu phóng<select id="paper-zoom"><option value=".5">50%</option><option value=".75" selected>75%</option><option value="1">100%</option></select></label>
+    <div class="paper-navigation" aria-label="Chuyển trang">
+      <button type="button" class="button secondary" id="paper-prev">Trang trước</button>
+      <span id="paper-position" role="status"></span>
+      <button type="button" class="button secondary" id="paper-next">Trang sau</button>
+    </div>
+    </div><div class="paper-viewport" tabindex="0" aria-label="Bản xem trước A4">
+      <div class="paper-sheet"><div class="paper-clip"><div class="paper-columns"></div></div></div>
+    </div>`, button('close-dialog', 'Đóng'), true);
+  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
+  dialog.classList.add('paper-dialog');
+  const viewport = dialog.querySelector<HTMLElement>('.paper-viewport')!;
+  const columns = dialog.querySelector<HTMLElement>('.paper-columns')!;
+  const sheet = dialog.querySelector<HTMLElement>('.paper-sheet')!;
+  const position = dialog.querySelector<HTMLElement>('#paper-position')!;
+  const previous = dialog.querySelector<HTMLButtonElement>('#paper-prev')!;
+  const next = dialog.querySelector<HTMLButtonElement>('#paper-next')!;
+  const content = dialog.querySelector<HTMLSelectElement>('#paper-content')!;
+  const zoom = dialog.querySelector<HTMLSelectElement>('#paper-zoom')!;
+  let page = 0;
+
+  function showPage() {
+    if (!dialog.open) return;
+    const style = getComputedStyle(columns);
+    // Each overflow column is one A4 content area. The gap accounts for both page margins.
+    const stride = Number.parseFloat(style.width) + Number.parseFloat(style.columnGap);
+    const count = Math.max(1, 1 + Math.round((columns.scrollWidth - columns.clientWidth) / stride));
+    page = Math.min(Math.max(0, page), count - 1);
+    columns.style.transform = `translateX(${-page * stride}px)`;
+    position.textContent = `Trang ${page + 1}/${count} · A4`;
+    previous.disabled = page === 0;
+    next.disabled = page === count - 1;
+  }
+  function showContent() {
+    page = 0;
+    columns.style.transform = '';
+    columns.innerHTML = paperMarkup(draft, content.value as PaperContent);
+    for (const image of columns.querySelectorAll('img')) image.loading = 'eager';
+    showPage();
+    viewport.scrollTo(0, 0);
+  }
+  function turnPage(offset: number) {
+    page += offset;
+    showPage();
+    viewport.scrollTop = 0;
+  }
+  previous.onclick = () => turnPage(-1);
+  next.onclick = () => turnPage(1);
+  content.onchange = showContent;
+  zoom.onchange = () => { sheet.style.zoom = zoom.value; showPage(); };
+  columns.addEventListener('load', showPage, true);
+  columns.addEventListener('error', showPage, true);
+  showContent();
+  void document.fonts?.ready.then(showPage);
+}
+
 const shortDate = (time: number) => new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short' }).format(time);
 const scoreText = (score: number) => score.toLocaleString('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const modeName = (mode: Attempt['mode']) => mode === 'exam' ? 'Thi thử' : 'Luyện tập';
@@ -485,6 +654,40 @@ function scoreChart(results: Result[], subjectNames: Map<string, string>): strin
   </div></div><ul class="dashboard-legend">${[...series.values()].map(group => `<li><i class="series-${group.index % 6}"></i>${esc(group.label)}</li>`).join('')}</ul>`;
 }
 
+function topicResultsPanel(results: Result[], subjectNames: Map<string, string>): string {
+  if (!subjectNames.has(topicResultSubjectId)) topicResultSubjectId = '';
+  const subjectFilter = dashboardSubjectId || topicResultSubjectId;
+  const topics = topicResults(subjectFilter ? results.filter(row => row.attempt.subjectId === subjectFilter) : results);
+  const pageCount = Math.max(1, Math.ceil(topics.length / topicsPerPage));
+  topicResultPage = Math.min(Math.max(0, topicResultPage), pageCount - 1);
+  const first = topicResultPage * topicsPerPage;
+  const bank = new Map(data.subjects.map(subject => [subject.id, new Set(subject.questions.map(q => q.topic))]));
+  return `<section class="panel dashboard-section" aria-labelledby="topic-results-title">
+    <div class="dashboard-topic-heading">
+      <h2 id="topic-results-title" tabindex="-1">Kết quả theo chủ đề</h2>
+      ${dashboardSubjectId ? `<span class="meta">${esc(subjectNames.get(dashboardSubjectId))}</span>` :
+      `<label>Môn học<select id="topic-result-subject"><option value="">Tất cả môn học</option>${[...subjectNames].map(([id, name]) =>
+        `<option value="${esc(id)}"${selected(id, topicResultSubjectId)}>${esc(name)}</option>`).join('')}</select></label>`}
+    </div>
+    ${topics.length ? `<p class="meta">Tỷ lệ đúng thấp được xếp trước. Tổng số câu gồm cả câu bỏ trống.</p>
+    <ul class="dashboard-topics">${topics.slice(first, first + topicsPerPage).map(topic => {
+      const name = subjectNames.get(topic.subjectId);
+      const label = `${topic.name} · ${name}`;
+      const study = bank.get(topic.subjectId)?.has(topic.name)
+        ? button('study-topic', 'Ôn chủ đề này', 'secondary', `data-id="${esc(topic.subjectId)}" data-topic="${esc(topic.name)}" aria-label="Ôn chủ đề ${esc(label)}"`)
+        : '<span class="meta topic-study-action">Không còn câu trong ngân hàng</span>';
+      return `<li><div><strong>${esc(topic.name)}</strong>${!subjectFilter ? `<small>${esc(name)}</small>` : ''}</div>
+        <progress max="${topic.total}" value="${topic.correct}" aria-label="Tỷ lệ đúng của ${esc(label)}"></progress>
+        <span>${Math.round(topic.correct / topic.total * 100)}% · ${topic.correct}/${topic.total} câu · ${topic.attempts} lượt</span>${study}</li>`;
+    }).join('')}</ul>
+    ${pageCount > 1 ? `<div class="pagination" aria-label="Trang kết quả theo chủ đề">
+      ${button('topic-results-prev', 'Trang trước', 'secondary', topicResultPage === 0 ? 'disabled' : '')}
+      <span class="meta">Trang ${topicResultPage + 1}/${pageCount} · ${topics.length} chủ đề</span>
+      ${button('topic-results-next', 'Trang sau', 'secondary', topicResultPage === pageCount - 1 ? 'disabled' : '')}
+    </div>` : ''}` : '<p class="hint">Môn này chưa có kết quả theo chế độ và khoảng thời gian đang chọn.</p>'}
+  </section>`;
+}
+
 function dashboardView(): string {
   const subjects = historySubjects().sort((a, b) => a.name.localeCompare(b.name, 'vi'));
   const subjectNames = new Map(subjects.map(item => [item.id, item.name]));
@@ -499,8 +702,9 @@ function dashboardView(): string {
   const comparison = range && mean !== null ? previousRange(range) : null;
   const previousMean = comparison
     ? average(dashboardResults(data.history, dashboardSubjectId, dashboardMode, comparison)) : null;
-  const topics = topicResults(results);
+  const firstAction = data.subjects.length ? button('go-setup', 'Tạo đề', 'primary') : button('go-bank', 'Mở Ngân hàng', 'primary');
   return `${pageHeading('Dashboard', 'Theo dõi điểm và xem chủ đề cần ôn.', button('dashboard-history', 'Xem lịch sử', 'secondary', awaitingDates ? 'disabled' : ''))}
+    ${resumeBanner()}
     <section class="panel dashboard-filters" aria-label="Bộ lọc Dashboard">
       <label>Môn học<select id="dashboard-subject"><option value="">Tất cả môn học</option>${subjects.map(item => `<option value="${esc(item.id)}"${selected(item.id, dashboardSubjectId)}>${esc(item.name)}</option>`).join('')}</select></label>
       <label>Chế độ<select id="dashboard-mode">${(['all', 'exam', 'practice'] as const).map(mode => `<option value="${mode}"${selected(mode, dashboardMode)}>${mode === 'all' ? 'Tất cả chế độ' : modeName(mode)}</option>`).join('')}</select></label>
@@ -508,7 +712,7 @@ function dashboardView(): string {
       ${dashboardPeriod === 'custom' ? `<label>Từ ngày<input id="dashboard-from" type="date" value="${esc(dashboardFrom)}"></label><label>Đến ngày<input id="dashboard-to" type="date" value="${esc(dashboardTo)}"></label>${button('dashboard-dates', 'Áp dụng')}<p id="dashboard-date-error" class="inline-error" role="alert"></p>` : ''}
     </section>
     ${!latest || mean === null
-      ? emptyState(awaitingDates ? 'Chọn khoảng thời gian' : 'Chưa có kết quả phù hợp', awaitingDates ? 'Chọn ngày bắt đầu và ngày kết thúc rồi bấm Áp dụng.' : data.history.length ? 'Thử đổi môn, chế độ hoặc khoảng thời gian.' : 'Điểm sẽ xuất hiện sau khi bạn nộp bài.', data.history.length || awaitingDates ? '' : button('go-setup', 'Tạo đề', 'primary'), 'dashboard')
+      ? emptyState(awaitingDates ? 'Chọn khoảng thời gian' : 'Chưa có kết quả phù hợp', awaitingDates ? 'Chọn ngày bắt đầu và ngày kết thúc rồi bấm Áp dụng.' : data.history.length ? 'Thử đổi môn, chế độ hoặc khoảng thời gian.' : 'Điểm sẽ xuất hiện sau khi bạn nộp bài.', data.history.length || awaitingDates ? '' : firstAction, 'dashboard')
       : `<dl class="dashboard-metrics">
         <div class="panel"><dt>Lượt làm</dt><dd>${results.length}</dd></div>
         <div class="panel"><dt>Điểm trung bình</dt><dd>${scoreText(mean)}</dd><small>${comparison ? previousMean === null ? 'Kỳ trước chưa có dữ liệu' : `${scoreChange(mean - previousMean)} so với ${shortDate(comparison.start)} – ${shortDate(comparison.end - 1)}` : 'Thang điểm 10'}</small></div>
@@ -516,18 +720,35 @@ function dashboardView(): string {
         <div class="panel"><dt>Điểm gần nhất</dt><dd>${scoreText(latest.score)}</dd><small>${lastMatching ? `${scoreChange(latest.score - lastMatching.score)} so với lượt trước cùng môn và chế độ` : 'Chưa đủ lượt để so sánh'}</small></div>
       </dl>
       <section class="panel dashboard-section"><h2>Tiến độ điểm</h2>${scoreChart(results, subjectNames)}</section>
-      <section class="panel dashboard-section"><h2>Kết quả theo chủ đề</h2><p class="meta">Tỷ lệ đúng thấp được xếp trước. Tổng số câu gồm cả câu bỏ trống.</p>
-        <ul class="dashboard-topics">${topics.map(topic => `<li><div><strong>${esc(topic.name)}</strong>${!dashboardSubjectId ? `<small>${esc(subjectNames.get(topic.subjectId))}</small>` : ''}</div><progress max="${topic.total}" value="${topic.correct}" aria-label="Tỷ lệ đúng của ${esc(topic.name)}"></progress><span>${Math.round(topic.correct / topic.total * 100)}% · ${topic.correct}/${topic.total} câu · ${topic.attempts} lượt</span>${button('study-topic', 'Ôn chủ đề này', 'secondary', `data-id="${esc(topic.subjectId)}" data-topic="${esc(topic.name)}" aria-label="Ôn chủ đề ${esc(topic.name)}"`)}</li>`).join('')}</ul>
-      </section>
+      ${topicResultsPanel(results, subjectNames)}
       <section class="panel dashboard-section"><h2>Lượt làm gần đây</h2><ul class="dashboard-recent">${results.slice(-5).reverse().map(({ attempt, score, time }) => `<li><div><strong>${esc(subjectNames.get(attempt.subjectId) ?? attempt.subject)}</strong><small>${modeName(attempt.mode)} · ${date(time)}</small></div><span>${scoreText(score)}/10</span>${button('review', 'Xem bài', 'secondary', `data-id="${esc(attempt.id)}"`)}</li>`).join('')}</ul></section>`}
   `;
 }
 
 function historyView(): string {
   const list = data.history.filter(a => (!historySubjectId || a.subjectId === historySubjectId) && (historyMode === 'all' || a.mode === historyMode) && inRange(a.submittedAt!, historyRange) && a.subject.toLocaleLowerCase('vi').includes(historyQuery.toLocaleLowerCase('vi'))).sort((a, b) => b.submittedAt! - a.submittedAt!);
+  const pages = Math.max(1, Math.ceil(list.length / historyPageSize));
+  historyPage = Math.max(0, Math.min(historyPage, pages - 1));
+  const first = historyPage * historyPageSize;
+  const cards = list.slice(first, first + historyPageSize).map(historyCard).join('');
   return `${pageHeading('Lịch sử làm bài', 'Mở lại đề, đáp án đã chọn và giải thích của từng lượt làm.', data.history.length ? button('clear-history', 'Xóa lịch sử', 'text danger') : '')}
     ${historyRange ? `<div class="history-toolbar"><span class="meta">${shortDate(historyRange.start)} – ${shortDate(historyRange.end - 1)}</span>${button('clear-history-range', 'Bỏ lọc theo ngày', 'chip')}</div>` : ''}
-    ${data.history.length ? `<div class="history-toolbar">${button('choose-subject', esc(historySubjectId ? historySubjects().find(s => s.id === historySubjectId)?.name ?? 'Môn đã lưu' : 'Tất cả môn học'), 'secondary')}<select id="history-mode" aria-label="Lọc chế độ"><option value="all"${selected(historyMode, 'all')}>Tất cả chế độ</option><option value="exam"${selected(historyMode, 'exam')}>Thi thử</option><option value="practice"${selected(historyMode, 'practice')}>Luyện tập</option></select><label class="search-field">${icon('search')}<input type="search" id="history-search" placeholder="Tìm theo môn học…" value="${esc(historyQuery)}" aria-label="Tìm lịch sử theo môn"></label><span class="meta">${data.history.length} lượt làm</span></div><div class="history-list">${list.map(a => { const s = stats(a); return `<article class="panel history-card"><div class="history-symbol">${icon('setup')}</div><div class="history-info"><h2>${esc(a.subject)}</h2><p>${date(a.submittedAt!)} <span>· ${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></p><div class="history-meta"><span>${a.questions.length} câu</span><span>${s.correct} đúng</span><span>${duration(a.submittedAt! - a.startedAt)}</span></div></div><div class="score-small"><strong>${s.score.toFixed(1)}</strong><span>/ 10</span></div><div class="history-actions">${button('review', 'Xem bài', 'secondary', `data-id="${esc(a.id)}"`)}${button('delete-attempt', icon('close'), 'icon-button danger', `data-id="${esc(a.id)}" aria-label="Xóa lượt làm ${esc(a.subject)} ngày ${date(a.submittedAt!)}"`)}</div></article>`; }).join('') || emptyState('Chưa tìm thấy lượt làm', 'Thử tìm bằng tên môn học khác.', '')}</div>` : emptyState('Chưa có bài làm nào', 'Kết quả và đề đã làm sẽ xuất hiện tại đây sau khi bạn nộp bài.', button('go-setup', 'Tạo đề đầu tiên', 'primary'), 'history')}`;
+    ${data.history.length ? `<div class="history-toolbar">${button('choose-subject', esc(historySubjectId ? historySubjects().find(s => s.id === historySubjectId)?.name ?? 'Môn đã lưu' : 'Tất cả môn học'), 'secondary')}
+      <select id="history-mode" aria-label="Lọc chế độ"><option value="all"${selected(historyMode, 'all')}>Tất cả chế độ</option><option value="exam"${selected(historyMode, 'exam')}>Thi thử</option><option value="practice"${selected(historyMode, 'practice')}>Luyện tập</option></select>
+      <label class="search-field">${icon('search')}<input type="search" id="history-search" placeholder="Tìm theo môn học…" value="${esc(historyQuery)}" aria-label="Tìm lịch sử theo môn"></label>
+      <span class="meta">${list.length} / ${data.history.length} lượt làm</span>${pageSizePicker('history', historyPageSize)}</div>
+      <div class="history-list">${cards || emptyState('Chưa tìm thấy lượt làm', 'Thử đổi bộ lọc hoặc tìm bằng tên môn học khác.', '')}</div>
+      ${pageNavigation('history', historyPage, pages)}` : emptyState('Chưa có bài làm nào', 'Kết quả và đề đã làm sẽ xuất hiện tại đây sau khi bạn nộp bài.', button('go-setup', 'Tạo đề đầu tiên', 'primary'), 'history')}`;
+}
+function historyCard(attempt: Attempt): string {
+  const summary = stats(attempt);
+  const time = attempt.submittedAt!;
+  return `<article class="panel history-card"><div class="history-symbol">${icon('setup')}</div>
+    <div class="history-info"><h2>${esc(attempt.subject)}</h2><p>${date(time)} <span>· ${modeName(attempt.mode)}</span></p>
+      <div class="history-meta"><span>${attempt.questions.length} câu</span><span>${summary.correct} đúng</span><span>${duration(time - attempt.startedAt)}</span></div></div>
+    <div class="score-small"><strong>${summary.score.toFixed(1)}</strong><span>/ 10</span></div>
+    <div class="history-actions">${button('review', 'Xem bài', 'secondary', `data-id="${esc(attempt.id)}"`)}
+      ${button('delete-attempt', icon('close'), 'icon-button danger', `data-id="${esc(attempt.id)}" aria-label="Xóa lượt làm ${esc(attempt.subject)} ngày ${date(time)}"`)}</div></article>`;
 }
 
 function reviewBackLabel(): string {
@@ -573,7 +794,7 @@ function examView(review: boolean): string {
     ${feedback ? `<div class="explanation ${correct ? 'success' : 'neutral'}"><strong>${correct ? 'Bạn đã trả lời đúng' : answered ? 'Đáp án đúng là ' + String.fromCharCode(65 + q.answer) : 'Bạn đã bỏ trống câu này'}</strong><div class="prose">${questionProse(q, q.explanation, true)}</div></div>` : ''}
     <div class="question-footer">${button('previous', 'Câu trước', 'secondary', index === 0 ? 'disabled' : '')}<span class="hint keyboard-hint">Phím 1–9 chọn đáp án · ← → chuyển câu</span>${button('next', 'Câu tiếp', 'primary', index === a.questions.length - 1 ? 'disabled' : '')}</div>${!review ? `<div class="mobile-submit">${button('submit', 'Nộp bài', 'secondary full')}<p class="save-status">${icon('check')} Đã lưu · ${s.answered}/${a.questions.length} câu đã trả lời</p></div>` : ''}</section>
     <aside class="panel palette-panel"><details class="palette-details"><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content"><div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${visible.map(i => `<button data-action="jump" data-index="${i}" class="palette-item ${a.answers[i] !== null ? 'answered' : ''} ${review || a.mode === 'practice' ? a.answers[i] === null ? 'blank' : a.answers[i] === a.questions[i].answer ? 'correct' : 'incorrect' : ''} ${i === index ? 'current' : ''}" aria-label="Câu ${i + 1}${a.answers[i] !== null ? (review || a.mode === 'practice' ? (a.answers[i] === a.questions[i].answer ? ', trả lời đúng' : ', trả lời sai') : ', đã trả lời') : ', chưa trả lời'}${a.flags[i] ? ', đã đánh dấu' : ''}" ${i === index ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}</button>`).join('') || '<p class="hint">Không có câu trong bộ lọc này.</p>'}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
-    ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('go-setup', 'Về trang chủ', 'primary full')}${button(reviewReturn === 'dashboard' ? 'leave-exam' : 'go-history', reviewBackLabel(), 'secondary full')}</div>`}</div></details></aside></div>`;
+    ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('home', 'Về trang chủ', 'primary full')}${reviewReturn === 'history' ? button('go-history', reviewBackLabel(), 'secondary full') : ''}</div>`}</div></details></aside></div>`;
 }
 
 function showDialog(title: string, body: string, footer = '', wide = false) {
@@ -1215,7 +1436,41 @@ async function handleAction(action: string, element: HTMLElement) {
       else showDialog('Xóa câu hỏi?', `<p>Bạn có chắc muốn xóa câu hỏi này?</p><label class="switch-row form-row"><span>Không hiện lại xác nhận này</span><input id="skip-delete-confirmation" type="checkbox"></label><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hủy') + button('confirm-delete-question', 'Xóa câu hỏi', 'danger-solid', `data-id="${esc(id)}"`));
       break;
     case 'confirm-delete-question': await deleteQuestion(id, !!document.querySelector<HTMLInputElement>('#skip-delete-confirmation')?.checked); break;
-    case 'home': case 'go-setup': goToSetup(); break;
+    case 'home': view = 'dashboard'; render(); window.scrollTo({ top: 0 }); break;
+    case 'go-setup': goToSetup(); break;
+    case 'preview-feedback': if (view === 'feedback') feedbackPreview(); break;
+    case 'clear-feedback':
+      if (feedbackDraft.title || feedbackDraft.description || feedbackDraft.steps) {
+        confirmDialog('Xóa bản nháp?', 'Nội dung góp ý đã soạn sẽ bị xóa khỏi thiết bị này.', 'confirm-clear-feedback', 'Xóa bản nháp', '', true);
+      }
+      break;
+    case 'confirm-clear-feedback':
+      feedbackDraft = emptyFeedback();
+      saveFeedbackDraft();
+      closeDialog();
+      render();
+      document.getElementById('feedback-title')?.focus();
+      break;
+    case 'copy-feedback': {
+      const body = document.querySelector<HTMLTextAreaElement>('#feedback-preview-body')!;
+      try {
+        await navigator.clipboard.writeText(body.value);
+        document.querySelector('#modal-error')?.replaceChildren();
+        notify('Đã sao chép nội dung góp ý.');
+      } catch {
+        body.focus();
+        body.select();
+        throw new Error('Nội dung đã được chọn. Nhấn Ctrl+C để sao chép.');
+      }
+      break;
+    }
+    case 'open-feedback': {
+      const url = element.dataset.url!;
+      if (window.__TAURI__) await invoke<void>('open_feedback', { url });
+      else await window.examDesktop?.openFeedback?.(url);
+      document.querySelector('#modal-error')?.replaceChildren();
+      break;
+    }
     case 'reload': window.location.reload(); break;
     case 'navigate':
       if (element.dataset.view === 'setup') goToSetup();
@@ -1227,10 +1482,17 @@ async function handleAction(action: string, element: HTMLElement) {
       historyMode = dashboardMode;
       historyRange = dashboardRange();
       historyQuery = '';
+      historyPage = 0;
       view = 'history';
       render();
       break;
-    case 'clear-history-range': historyRange = null; render(); break;
+    case 'clear-history-range': historyRange = null; historyPage = 0; render(); break;
+    case 'topic-results-prev': case 'topic-results-next':
+      if (view !== 'dashboard') break;
+      topicResultPage += action === 'topic-results-next' ? 1 : -1;
+      render();
+      document.getElementById('topic-results-title')?.focus();
+      break;
     case 'exam-presets': examPresetsDialog(); break;
     case 'edit-exam-preset': {
       const preset = data.preferences?.examPresets?.find(item => item.id === id && item.subjectId === subjectId);
@@ -1288,13 +1550,18 @@ async function handleAction(action: string, element: HTMLElement) {
       const subject = data.subjects.find(item => item.id === id);
       const topic = element.dataset.topic;
       if (!subject || topic === undefined) throw new Error('Môn học này không còn trong Ngân hàng.');
+      const available = subject.questions.filter(question => question.topic === topic).length;
+      if (!available) {
+        render();
+        throw new Error('Chủ đề này không còn câu hỏi trong Ngân hàng.');
+      }
       subjectId = subject.id;
       setupSubjectBeforeJump = null;
       setupFeedback = null;
       studyTopic = { subjectId, name: topic };
       settings.advanced = false;
       settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, subject.questions.length) }];
-      settings.count = Math.min(10, subject.questions.filter(question => question.topic === topic).length) || 1;
+      settings.count = Math.min(10, available);
       settings.mode = 'practice';
       settings.duration = rememberDuration ? data.preferences?.practiceDuration ?? 45 : 45;
       resetFilters();
@@ -1318,11 +1585,12 @@ async function handleAction(action: string, element: HTMLElement) {
         break;
       }
       dashboardCustomRange = range;
+      topicResultPage = 0;
       render();
       break;
     }
     case 'choose-subject': catalogDialog('subject'); break;
-    case 'pick-subject': if (view === 'history') { historySubjectId = id; closeDialog(); render(); } else { closeDialog(); await handleAction('subject', element); } break;
+    case 'pick-subject': if (view === 'history') { historySubjectId = id; historyPage = 0; closeDialog(); render(); } else { closeDialog(); await handleAction('subject', element); } break;
     case 'preset-duration': settings.duration = Number(element.dataset.minutes); await saveDuration(); render(); break;
     case 'add-question': requireBank(); questionEditor(); break;
     case 'edit-question': requireBank(); questionEditor(id); break;
@@ -1469,7 +1737,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'preset-count': settings.count = Number(element.dataset.count); render(); break;
     case 'add-rule': if (settings.rules.length < 30) settings.rules.push({ topic: '*', difficulty: '*', count: 1 }); render(); break;
     case 'remove-rule': if (settings.rules.length > 1) settings.rules.splice(Number(element.dataset.index), 1); render(); break;
-    case 'start': {
+    case 'preview-paper': case 'start': {
       const subject = currentSubject();
       if (!subject) return;
       const topic = currentStudyTopic();
@@ -1483,11 +1751,12 @@ async function handleAction(action: string, element: HTMLElement) {
           topic: question.topic, excerpt: excerpt(question.question), reason,
         })) : [];
         setupFeedback = { subjectId: subject.id, message: (error as Error).message, issues };
-        await logIssues('Tạo đề', issues.length ? issues.map(({ reason, ...question }) => ({ reason, question })) : [{ reason: `${subject.name} · ${setupFeedback.message}` }]);
+        await logIssues(action === 'preview-paper' ? 'Xem trước đề giấy' : 'Tạo đề', issues.length ? issues.map(({ reason, ...question }) => ({ reason, question })) : [{ reason: `${subject.name} · ${setupFeedback.message}` }]);
         render();
         document.querySelector<HTMLElement>('#setup-error-title')?.focus();
         break;
       }
+      if (action === 'preview-paper') { paperPreview(attempt); break; }
       await commit(draft => {
         if (draft.active) throw new Error('Bạn có bài đang làm. Hãy hoàn thành hoặc bỏ bài đó trước khi tạo đề mới.');
         const latest = draft.subjects.find(s => s.id === subject.id);
@@ -1579,8 +1848,14 @@ async function handleAction(action: string, element: HTMLElement) {
     }
     case 'persist-storage': { const granted = await navigator.storage?.persist?.(); notify(granted ? 'Trình duyệt đã cấp quyền giữ dữ liệu lâu dài.' : 'Trình duyệt chưa cấp quyền. Bạn vẫn có thể xuất bản sao lưu.'); break; }
     case 'reset-filters': resetFilters(); render(); break;
-    case 'bank-prev': bankPage--; render(); window.scrollTo({ top: 0 }); break;
-    case 'bank-next': bankPage++; render(); window.scrollTo({ top: 0 }); break;
+    case 'bank-prev': case 'bank-next':
+    case 'history-prev': case 'history-next':
+      if (action.startsWith('bank-')) bankPage += action === 'bank-next' ? 1 : -1;
+      else historyPage += action === 'history-next' ? 1 : -1;
+      render();
+      document.getElementById('main')?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0 });
+      break;
     case 'preview-dynamic': previews.delete(`${subjectId}/${id}`); render(); break;
     case 'copy-code': await navigator.clipboard.writeText(element.closest('.code-block')!.querySelector('code')!.textContent!); notify('Đã sao chép code.'); break;
     case 'image': showDialog('Ảnh câu hỏi', `<figure class="lightbox"><img src="${esc(element.dataset.src)}" alt="${esc(element.dataset.caption || 'Ảnh câu hỏi')}" referrerpolicy="no-referrer"><figcaption>${esc(element.dataset.caption)}</figcaption></figure>`, '', true); break;
@@ -1626,11 +1901,16 @@ document.addEventListener('click', async event => {
 
 document.addEventListener('input', event => {
   const target = event.target as HTMLInputElement;
+  if (target.id === 'feedback-title' || target.id === 'feedback-description' || target.id === 'feedback-steps') {
+    const key = target.id === 'feedback-title' ? 'title' : target.id === 'feedback-description' ? 'description' : 'steps';
+    feedbackDraft[key] = target.value;
+    saveFeedbackDraft();
+  }
   if (target.id === 'catalog-search') renderCatalogResults();
   if (target.id === 'catalog-name') renderNameSuggestions();
   if (target.id === 'delete-subject-name') document.querySelector<HTMLButtonElement>('[data-action="confirm-delete-subject"]')!.disabled = target.value !== deletingSubject?.name;
   if (target.id === 'bank-search') { query = target.value; bankPage = 0; render(); }
-  if (target.id === 'history-search') { historyQuery = target.value; render(); }
+  if (target.id === 'history-search') { historyQuery = target.value; historyPage = 0; render(); }
   if (target.id === 'json-input') invalidateImport();
   if (target.closest('#question-editor')) {
     document.querySelector('#modal-error')?.replaceChildren();
@@ -1643,6 +1923,12 @@ document.addEventListener('focusin', event => {
 });
 document.addEventListener('change', async event => {
   const target = event.target as HTMLInputElement;
+  if (target.id === 'feedback-type' && Object.hasOwn(feedbackTypes, target.value)) {
+    feedbackDraft.type = target.value as keyof typeof feedbackTypes;
+    saveFeedbackDraft();
+    render();
+    return;
+  }
   if (target.id === 'retry-blanks') {
     const start = document.querySelector<HTMLButtonElement>('[data-action="start-retry"]');
     const source = data.history.find(item => item.id === start?.dataset.id);
@@ -1702,10 +1988,20 @@ document.addEventListener('change', async event => {
   if (target.id === 'confirm-question-delete') {
     try { await commit(draft => { ensurePreferences(draft).confirmQuestionDelete = target.checked; }); } catch (error) { notify((error as Error).message, true); }
   }
-  if (target.id === 'history-mode') { historyMode = target.value; render(); }
-  if (target.id === 'dashboard-subject') { dashboardSubjectId = target.value; render(); }
-  if (target.id === 'dashboard-mode') { dashboardMode = target.value as ResultMode; render(); }
-  if (target.id === 'dashboard-period') { dashboardPeriod = target.value; render(); }
+  if (target.id === 'history-mode') { historyMode = target.value; historyPage = 0; render(); }
+  if (target.id === 'bank-page-size' || target.id === 'history-page-size') {
+    const size = Number(target.value);
+    if (!pageSizes.includes(size)) return;
+    if (target.id === 'bank-page-size') { bankPageSize = size; bankPage = 0; }
+    else { historyPageSize = size; historyPage = 0; }
+    setPreference(target.id, String(size));
+    render();
+    return;
+  }
+  if (target.id === 'dashboard-subject') { dashboardSubjectId = target.value; topicResultPage = 0; render(); }
+  if (target.id === 'topic-result-subject') { topicResultSubjectId = target.value; topicResultPage = 0; render(); }
+  if (target.id === 'dashboard-mode') { dashboardMode = target.value as ResultMode; topicResultPage = 0; render(); }
+  if (target.id === 'dashboard-period') { dashboardPeriod = target.value; topicResultPage = 0; render(); }
   if (target.id === 'dashboard-from') dashboardFrom = target.value;
   if (target.id === 'dashboard-to') dashboardTo = target.value;
   if (target.matches('[data-topic-select]')) { if (target.checked) topicDraft.add(target.dataset.topicSelect!); else topicDraft.delete(target.dataset.topicSelect!); }
@@ -1779,7 +2075,6 @@ async function boot() {
     applyTheme();
     rememberDuration = data.preferences?.rememberDuration ?? true;
     if (rememberDuration) settings.duration = data.preferences?.examDuration ?? 45;
-    if (data.active) view = 'exam';
     render();
     if (window.__TAURI__) {
       const scheduleUpdateCheck = () => {
