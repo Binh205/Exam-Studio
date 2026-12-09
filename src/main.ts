@@ -1,12 +1,14 @@
 import './style.css';
 import hljs from 'highlight.js/lib/common';
 import rust from 'highlight.js/lib/languages/rust';
-import { createAttempt, instantiate, matches, normalizeQuestionImport, normalizeQuestions, QuestionGenerationError, QuestionImportError, stats, validateBackup } from './engine';
+import { createAttempt, examRules, instantiate, matches, normalizeQuestionImport, normalizeQuestions, QuestionGenerationError, QuestionImportError, retryMissedQuestions, selectQuestions, stats, validateBackup } from './engine';
 import { desktop, emptyData, invoke, openStorage, readData, updateData } from './storage';
 import { version as appVersion } from '../package.json';
-import type { AppData, Attempt, ErrorNotice, ExamSettings, Question } from './types';
+import type { AppData, Attempt, ErrorNotice, ExamPreset, ExamSettings, Question, Subject } from './types';
 import { codeSlots, imageSlots, questionCode, questionImages, renderProse, usedAttachments, type Attachment } from './content';
 import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
+import { validExamSettings } from './presets';
+import { findImportDuplicates, type DuplicateMatch } from './duplicates';
 import { average, dashboardResults, dateRange, inRange, previousRange, topicResults, type DateRange, type Result, type ResultMode } from './dashboard';
 
 hljs.registerLanguage('rust', rust);
@@ -42,11 +44,17 @@ let rememberDuration = true;
 let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
 let proseInput: HTMLTextAreaElement | null = null;
 let staged: Question[] | null = null;
+type DuplicateChoice = 'import' | 'skip' | 'preserve';
+let duplicateReview: {
+  targetId: string; replacing: boolean; signature: string; matches: DuplicateMatch[];
+  choices: Map<number, DuplicateChoice>; page: number;
+} | null = null;
 let replacingBank: { targetId: string; signature: string; questions: Question[] } | null = null;
 type QuestionIssue = NonNullable<ErrorNotice['question']> & { reason: string };
 let setupFeedback: { subjectId: string; message: string; issues: QuestionIssue[] } | null = null;
 let importIssue: QuestionImportError | null = null;
 let setupSubjectBeforeJump: string | null = null;
+let studyTopic: { subjectId: string; name: string } | null = null;
 let lastFocus: HTMLElement | null = null;
 let fontSize = Number(preference('font-size', '18')) || 18;
 let settings: ExamSettings = {
@@ -111,6 +119,29 @@ function button(action: string, label: string, kind = 'secondary', attrs = ''): 
 function selected(value: unknown, current: unknown): string { return value === current ? ' selected' : ''; }
 function checked(value: boolean): string { return value ? ' checked' : ''; }
 function currentSubject() { return data.subjects.find(s => s.id === subjectId); }
+function currentStudyTopic() { return studyTopic?.subjectId === subjectId ? studyTopic.name : null; }
+function setupPool(subject: Subject) {
+  const topic = currentStudyTopic();
+  return topic === null ? subject.questions : subject.questions.filter(question => question.topic === topic);
+}
+
+function allocationProblem(subject: Subject): string {
+  const topic = currentStudyTopic();
+  if (topic !== null && !setupPool(subject).length) return `“${topic}” không còn câu nào. Hãy bỏ lọc hoặc cập nhật ngân hàng.`;
+  const topics = new Set(topicsOf(subject).map(item => item.name));
+  const rules = examRules(topic === null ? settings : { ...settings, advanced: false });
+  const missing = rules.findIndex(rule => rule.topic !== '*' && !topics.has(rule.topic));
+  if (missing >= 0) return `Nhóm ${missing + 1}: Chủ đề “${rules[missing].topic}” không còn trong ngân hàng. Hãy chọn chủ đề khác.`;
+  try { selectQuestions(setupPool(subject), rules, false); }
+  catch (error) { return (error as Error).message; }
+  return '';
+}
+
+function refreshAllocationProblem() {
+  const status = document.getElementById('allocation-check');
+  const subject = currentSubject();
+  if (status && subject) status.textContent = allocationProblem(subject);
+}
 function durationPresets(): string {
   return `<div class="preset-row" aria-label="Chọn nhanh thời gian">${[15, 30, 45, 60, 120, ...(settings.mode === 'practice' ? [0] : [])].map(minutes => button('preset-duration', minutes ? `${minutes} phút` : 'Không giới hạn', settings.duration === minutes ? 'chip selected' : 'chip', `data-minutes="${minutes}" aria-pressed="${settings.duration === minutes}"`)).join('')}</div>`;
 }
@@ -301,27 +332,62 @@ async function logIssues(operation: string, entries: { reason: string; question?
   } catch { notify('Chưa lưu được lỗi vào nhật ký.', true); }
 }
 
+function resumeBanner(): string {
+  const attempt = data.active;
+  if (!attempt) return '';
+  return `<div class="resume-banner"><div>${icon('clock')}<div><strong>Bạn có một bài đang làm</strong><span>${esc(attempt.subject)} · Đã trả lời ${stats(attempt).answered}/${attempt.questions.length} câu</span></div></div><div class="resume-actions">${button('discard-attempt', 'Bỏ bài', 'text danger')}${button('resume', 'Tiếp tục bài', 'primary')}</div></div>`;
+}
+
 function setupView(): string {
   const subject = currentSubject();
-  if (!subject) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.') + emptyState('Chưa có môn học', 'Mở Ngân hàng để tạo môn và nạp câu hỏi.', button('go-bank', 'Mở Ngân hàng', 'primary'));
-  if (!subject.questions.length) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.', button('choose-subject', 'Chọn môn học')) + emptyState(esc(subject.name) + ' chưa có câu hỏi', 'Nạp câu hỏi cho môn này trong Ngân hàng.', button('go-bank', 'Mở Ngân hàng', 'primary'));
-  const total = settings.advanced ? settings.rules.reduce((n, r) => n + r.count, 0) : settings.count;
+  if (!subject) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.') + resumeBanner() + emptyState('Chưa có môn học', 'Mở Ngân hàng để tạo môn và nạp câu hỏi.', button('go-bank', 'Mở Ngân hàng', 'primary'));
+  const topic = currentStudyTopic();
+  const pool = setupPool(subject);
+  const count = pool.length ? settings.count : 0;
+  const advanced = topic === null && settings.advanced;
+  if (topic === null && !subject.questions.length) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.', button('choose-subject', 'Chọn môn học') + button('exam-presets', 'Mẫu đề')) + resumeBanner() + emptyState(esc(subject.name) + ' chưa có câu hỏi', 'Nạp câu hỏi cho môn này trong Ngân hàng.', button('go-bank', 'Mở Ngân hàng', 'primary'));
+  const total = advanced ? settings.rules.reduce((n, r) => n + r.count, 0) : count;
   const topics = topicsOf(subject).map(topic => topic.name);
-  return `${pageHeading('Tạo đề', 'Chọn nội dung và thiết lập một lượt làm bài.')}
-    ${data.active ? `<div class="resume-banner"><div>${icon('clock')}<div><strong>Bạn có một bài đang làm</strong><span>${esc(data.active.subject)} · Đã trả lời ${stats(data.active).answered}/${data.active.questions.length} câu</span></div></div>${button('resume', 'Tiếp tục bài', 'primary')}</div>` : ''}
+  return `${pageHeading('Tạo đề', 'Chọn nội dung và thiết lập một lượt làm bài.', button('exam-presets', 'Mẫu đề'))}
+    ${resumeBanner()}
     <div class="setup-layout"><div class="stack">
       <section class="panel"><div class="section-heading"><h2>Chọn môn học</h2><div>${button('choose-subject', 'Tìm và chọn môn', 'text')}<span class="meta">${data.subjects.length} môn</span></div></div>
       <div class="subject-grid">${[subject, ...data.subjects.filter(s => s.id !== subject.id)].slice(0, 4).map(s => `<button class="subject-card ${s.id === subjectId ? 'chosen' : ''}" data-action="subject" data-id="${esc(s.id)}" aria-pressed="${s.id === subjectId}"><span class="subject-icon">${icon('bank')}</span><strong>${esc(s.name)}</strong><span>${s.questions.length} câu hỏi · ${new Set(s.questions.map(q => q.topic)).size} chủ đề</span><span class="subject-check">${s.id === subjectId ? icon('check') : ''}</span></button>`).join('')}</div></section>
-      <section class="panel"><div class="section-heading"><h2>Nội dung đề</h2><span class="tag">${subject.questions.length} câu có sẵn</span></div>
-        <div class="segmented" aria-label="Cách chọn câu hỏi"><button data-action="allocation" data-value="simple" class="${!settings.advanced ? 'active' : ''}" aria-pressed="${!settings.advanced}">Chọn nhanh</button><button data-action="allocation" data-value="advanced" class="${settings.advanced ? 'active' : ''}" aria-pressed="${settings.advanced}">Phân bố theo chủ đề</button></div>
-        ${settings.advanced ? `<div class="rules">${settings.rules.map((rule, index) => `<div class="rule"><label>Chủ đề<select data-setting="rule-topic" data-index="${index}"><option value="*">Tất cả chủ đề</option>${topics.map(t => `<option value="${esc(t)}"${selected(t, rule.topic)}>${esc(t)}</option>`).join('')}</select></label><label>Độ khó<select data-setting="rule-difficulty" data-index="${index}"><option value="*">Tất cả</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, rule.difficulty)}>${v}</option>`).join('')}</select></label><label>Số câu<input type="number" min="0" max="${subject.questions.length}" value="${rule.count}" data-setting="rule-count" data-index="${index}"></label>${button('remove-rule', icon('close'), 'icon-button', `data-index="${index}" aria-label="Xóa nhóm ${index + 1}" ${settings.rules.length === 1 ? 'disabled' : ''}`)}<span class="rule-hint">${subject.questions.filter(q => matches(q, rule)).length} câu phù hợp</span></div>`).join('')}</div>${button('add-rule', `${icon('plus')} Thêm nhóm câu hỏi`, 'text')}` : `<label class="count-label">Số câu hỏi<input id="question-count" type="number" min="1" max="${subject.questions.length}" value="${settings.count}" data-setting="count"></label><div class="preset-row">${[10, 20, 40].filter(n => n <= subject.questions.length).map(n => button('preset-count', `${n} câu`, settings.count === n ? 'chip selected' : 'chip', `data-count="${n}"`)).join('')}${button('preset-count', 'Tất cả', settings.count === subject.questions.length ? 'chip selected' : 'chip', `data-count="${subject.questions.length}"`)}</div>`}
+      <section class="panel"><div class="section-heading"><h2>Nội dung đề</h2><span class="tag">${pool.length} câu có sẵn</span></div>
+        ${topic !== null ? `<div class="study-topic"><span>Ôn chủ đề <strong>${esc(topic)}</strong></span>${button('clear-study-topic', 'Bỏ lọc', 'text')}</div>${pool.length ? '' : '<p class="hint">Ngân hàng hiện không còn câu nào trong chủ đề này.</p>'}` : ''}
+        ${topic === null ? `<div class="segmented" aria-label="Cách chọn câu hỏi"><button data-action="allocation" data-value="simple" class="${!settings.advanced ? 'active' : ''}" aria-pressed="${!settings.advanced}">Chọn nhanh</button><button data-action="allocation" data-value="advanced" class="${settings.advanced ? 'active' : ''}" aria-pressed="${settings.advanced}">Phân bố theo chủ đề</button></div>` : ''}
+        ${advanced ? `<div class="rules">${settings.rules.map((rule, index) => `<div class="rule"><label>Chủ đề<select data-setting="rule-topic" data-index="${index}"><option value="*">Tất cả chủ đề</option>${rule.topic !== '*' && !topics.includes(rule.topic) ? `<option value="${esc(rule.topic)}" selected>${esc(rule.topic)} (đã thiếu)</option>` : ''}${topics.map(t => `<option value="${esc(t)}"${selected(t, rule.topic)}>${esc(t)}</option>`).join('')}</select></label><label>Độ khó<select data-setting="rule-difficulty" data-index="${index}"><option value="*">Tất cả</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, rule.difficulty)}>${v}</option>`).join('')}</select></label><label>Số câu<input type="number" min="0" max="${subject.questions.length}" value="${rule.count}" data-setting="rule-count" data-index="${index}"></label>${button('remove-rule', icon('close'), 'icon-button', `data-index="${index}" aria-label="Xóa nhóm ${index + 1}" ${settings.rules.length === 1 ? 'disabled' : ''}`)}<span class="rule-hint">${subject.questions.filter(q => matches(q, rule)).length} câu phù hợp</span></div>`).join('')}</div>${button('add-rule', `${icon('plus')} Thêm nhóm câu hỏi`, 'text')}` : pool.length ? `<label class="count-label">Số câu hỏi<input id="question-count" type="number" min="1" max="${pool.length}" value="${count}" data-setting="count"></label><div class="preset-row">${[10, 20, 40].filter(n => n <= pool.length).map(n => button('preset-count', `${n} câu`, count === n ? 'chip selected' : 'chip', `data-count="${n}"`)).join('')}${button('preset-count', 'Tất cả', count === pool.length ? 'chip selected' : 'chip', `data-count="${pool.length}"`)}</div>` : ''}
         <p class="hint section-note">Mỗi câu xuất hiện một lần trong đề. Câu hỏi động được sinh số liệu khi bắt đầu.</p>
+        <p id="allocation-check" class="inline-error" role="status">${esc(allocationProblem(subject))}</p>
       </section>
     </div><aside class="panel setup-summary"><h2>Thiết lập lượt làm</h2><div class="mode-picker"><label class="mode-option ${settings.mode === 'exam' ? 'chosen' : ''}"><input type="radio" name="exam-mode" value="exam" data-setting="mode"${checked(settings.mode === 'exam')}><span><strong>Thi thử</strong><small>Xem kết quả sau khi nộp bài</small></span></label><label class="mode-option ${settings.mode === 'practice' ? 'chosen' : ''}"><input type="radio" name="exam-mode" value="practice" data-setting="mode"${checked(settings.mode === 'practice')}><span><strong>Luyện tập</strong><small>Xem giải thích sau khi trả lời</small></span></label></div>
     <label>Thời gian làm bài <span class="meta">(phút)</span><input id="duration" type="number" min="0" max="600" value="${settings.duration}" data-setting="duration"><span class="hint">Nhập số phút hoặc chọn mốc bên dưới. Giá trị 0 là không giới hạn.</span></label>${durationPresets()}
     <label class="switch-row"><span>Trộn thứ tự câu hỏi</span><input type="checkbox" role="switch" data-setting="shuffleQuestions"${checked(settings.shuffleQuestions)}></label>
     <label class="switch-row"><span>Trộn thứ tự đáp án</span><input type="checkbox" role="switch" data-setting="shuffleOptions"${checked(settings.shuffleOptions)}></label>
-    <div class="exam-summary"><span>Tổng số câu</span><strong>${total}<small> câu</small></strong></div>${button('start', `${icon('play')} Bắt đầu làm bài`, 'primary full', data.active ? 'disabled title="Hãy hoàn thành bài đang làm trước"' : '')}<span class="hint center">Bài làm được tự động lưu.</span></aside></div>${setupErrors()}`;
+    <div class="exam-summary"><span>Tổng số câu</span><strong>${total}<small> câu</small></strong></div>${button('start', `${icon('play')} Bắt đầu làm bài`, 'primary full', data.active ? 'disabled title="Hãy hoàn thành hoặc bỏ bài đang làm trước"' : !pool.length ? 'disabled' : '')}<span class="hint center">Bài làm được tự động lưu.</span></aside></div>${setupErrors()}`;
+}
+
+function examPresetsDialog() {
+  const subject = currentSubject();
+  if (!subject) return;
+  const presets = (data.preferences?.examPresets ?? []).filter(preset => preset.subjectId === subject.id);
+  const rows = presets.map(preset => {
+    const attrs = `data-id="${esc(preset.id)}"`;
+    const count = examRules(preset.settings).reduce((sum, rule) => sum + rule.count, 0);
+    return `<li class="preset-entry"><div><strong>${esc(preset.name)}</strong><p class="hint">${modeName(preset.settings.mode)} · ${count} câu${preset.topic ? ` · ${esc(preset.topic)}` : ''}</p></div><div class="preset-actions">
+      ${button('apply-exam-preset', 'Dùng mẫu', 'secondary', attrs)}
+      ${button('edit-exam-preset', 'Cập nhật', 'text', attrs)}
+      ${button('delete-exam-preset', 'Xóa', 'text danger', attrs)}
+    </div></li>`;
+  }).join('');
+  showDialog('Mẫu đề', `<p class="hint">Môn ${esc(subject.name)}</p>${rows ? `<ul class="preset-entries">${rows}</ul>` : '<p>Chưa có mẫu đề cho môn này.</p>'}<div id="modal-error" role="alert"></div>`,
+    button('close-dialog', 'Đóng') + button('edit-exam-preset', 'Lưu cấu hình hiện tại', 'primary'), true);
+}
+
+function editExamPresetDialog(preset?: ExamPreset) {
+  showDialog(preset ? 'Cập nhật mẫu đề' : 'Lưu mẫu đề', `<label>Tên mẫu<input id="exam-preset-name" maxlength="80" value="${esc(preset?.name)}"></label>
+    <p class="hint">${preset ? 'Mẫu sẽ dùng cấu hình đang hiển thị trên màn hình Tạo đề.' : 'Lưu số câu, chế độ, thời gian, cách trộn và cách phân bố hiện tại.'}</p><div id="modal-error" role="alert"></div>`,
+    button('exam-presets', 'Quay lại') + button('save-exam-preset', 'Lưu mẫu', 'primary', `data-id="${esc(preset?.id)}"`));
 }
 
 function subjectSelect(_id: string): string {
@@ -451,7 +517,7 @@ function dashboardView(): string {
       </dl>
       <section class="panel dashboard-section"><h2>Tiến độ điểm</h2>${scoreChart(results, subjectNames)}</section>
       <section class="panel dashboard-section"><h2>Kết quả theo chủ đề</h2><p class="meta">Tỷ lệ đúng thấp được xếp trước. Tổng số câu gồm cả câu bỏ trống.</p>
-        <ul class="dashboard-topics">${topics.map(topic => `<li><div><strong>${esc(topic.name)}</strong>${!dashboardSubjectId ? `<small>${esc(subjectNames.get(topic.subjectId))}</small>` : ''}</div><progress max="${topic.total}" value="${topic.correct}" aria-label="Tỷ lệ đúng của ${esc(topic.name)}"></progress><span>${Math.round(topic.correct / topic.total * 100)}% · ${topic.correct}/${topic.total} câu · ${topic.attempts} lượt</span></li>`).join('')}</ul>
+        <ul class="dashboard-topics">${topics.map(topic => `<li><div><strong>${esc(topic.name)}</strong>${!dashboardSubjectId ? `<small>${esc(subjectNames.get(topic.subjectId))}</small>` : ''}</div><progress max="${topic.total}" value="${topic.correct}" aria-label="Tỷ lệ đúng của ${esc(topic.name)}"></progress><span>${Math.round(topic.correct / topic.total * 100)}% · ${topic.correct}/${topic.total} câu · ${topic.attempts} lượt</span>${button('study-topic', 'Ôn chủ đề này', 'secondary', `data-id="${esc(topic.subjectId)}" data-topic="${esc(topic.name)}" aria-label="Ôn chủ đề ${esc(topic.name)}"`)}</li>`).join('')}</ul>
       </section>
       <section class="panel dashboard-section"><h2>Lượt làm gần đây</h2><ul class="dashboard-recent">${results.slice(-5).reverse().map(({ attempt, score, time }) => `<li><div><strong>${esc(subjectNames.get(attempt.subjectId) ?? attempt.subject)}</strong><small>${modeName(attempt.mode)} · ${date(time)}</small></div><span>${scoreText(score)}/10</span>${button('review', 'Xem bài', 'secondary', `data-id="${esc(attempt.id)}"`)}</li>`).join('')}</ul></section>`}
   `;
@@ -468,6 +534,23 @@ function reviewBackLabel(): string {
   return reviewReturn === 'dashboard' ? 'Về Dashboard' : 'Về lịch sử';
 }
 
+function retryDialog(source: Attempt) {
+  const { wrong, blank } = stats(source);
+  const includeBlank = wrong === 0;
+  showDialog('Luyện lại câu sai', `<p>${wrong} câu sai · ${blank} câu bỏ trống. Lượt luyện dùng lại đề đã làm và không giới hạn thời gian.</p>
+    ${blank ? `<label class="switch-row form-row"><span>Thêm câu bỏ trống</span><input id="retry-blanks" type="checkbox"${checked(includeBlank)}></label>` : ''}
+    <p id="retry-count" class="hint" role="status">${wrong + (includeBlank ? blank : 0)} câu sẽ được luyện lại.</p><div id="modal-error" role="alert"></div>`,
+    button('close-dialog', 'Hủy') + button('start-retry', 'Bắt đầu luyện', 'primary', `data-id="${esc(source.id)}"`));
+}
+
+function openActiveAttempt() {
+  closeDialog();
+  view = 'exam';
+  questionFilter = 'all';
+  render();
+  window.scrollTo({ top: 0 });
+}
+
 function examView(review: boolean): string {
   const a = review ? data.history.find(a => a.id === reviewId) : data.active;
   if (!a) return emptyState('Không có bài đang mở', 'Chọn một đề hoặc mở lại bài từ lịch sử.', button('go-setup', 'Về tạo đề'));
@@ -479,7 +562,7 @@ function examView(review: boolean): string {
   const correct = a.answers[index] === q.answer;
   const visible = a.questions.map((_, i) => i).filter(i => questionFilter === 'all' || (questionFilter === 'blank' && a.answers[i] === null) || (questionFilter === 'flagged' && a.flags[i]) || (questionFilter === 'wrong' && a.answers[i] !== null && a.answers[i] !== a.questions[i].answer));
   return `<div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<span class="meta">${date(a.submittedAt!)}</span>` : `<div class="timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>`}</div>
-    ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div></section>` : ''}
+    ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div>${s.wrong || s.blank ? button('retry-attempt', s.wrong ? 'Luyện lại câu sai' : 'Luyện lại câu bỏ trống', 'secondary', `data-id="${esc(a.id)}"`) : ''}</section>` : ''}
     <div class="exam-layout"><section class="panel question-panel"><div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
     ${questionBody({ ...q, dynamic: undefined })}
     <div class="answer-list" role="group" aria-label="Các đáp án">${q.options.map((option, i) => {
@@ -518,6 +601,7 @@ function confirmDialog(title: string, text: string, action: string, label: strin
 function importDialog() {
   if (!data.subjects.length) { catalogDialog('subject'); notify('Hãy tạo môn học trước khi nạp JSON.'); return; }
   staged = null;
+  duplicateReview = null;
   importIssue = null;
   showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn file JSON hoặc dán nội dung.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Tối đa 20 MB</span></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
 }
@@ -530,18 +614,18 @@ function showImportConfirmation(show: boolean) {
   document.querySelector('#modal-error')!.textContent = '';
   document.querySelector<HTMLButtonElement>(`[data-action="${show ? 'cancel-replace-import' : 'confirm-import'}"]`)!.focus();
 }
-async function saveImportedQuestions(target: string, questions: Question[], signature?: string) {
+async function saveImportedQuestions(target: string, questions: Question[], replacing: boolean, signature: string) {
   await commit(draft => {
     const subject = subjectById(draft, target);
-    if (signature !== undefined && JSON.stringify(subject) !== signature) throw new Error('Ngân hàng câu hỏi đã thay đổi ở cửa sổ khác. Hãy hủy xác nhận và kiểm tra lại trước khi ghi đè.');
-    const used = new Set(signature === undefined ? subject.questions.map(q => q.id) : []);
+    if (JSON.stringify(subject) !== signature) throw new Error('Ngân hàng câu hỏi đã thay đổi ở cửa sổ khác. Hãy kiểm tra JSON và rà trùng lại.');
+    const used = new Set(replacing ? [] : subject.questions.map(q => q.id));
     const added = questions.map(question => {
       const q = structuredClone(question);
       while (used.has(q.id)) q.id = crypto.randomUUID();
       used.add(q.id);
       return q;
     });
-    if (signature === undefined) subject.questions.push(...added);
+    if (!replacing) subject.questions.push(...added);
     else {
       subject.questions = added;
       subject.topics = topicsOf({ ...subject, topics: [] });
@@ -550,8 +634,8 @@ async function saveImportedQuestions(target: string, questions: Question[], sign
   });
   subjectId = target; settings.count = Math.min(20, currentSubject()!.questions.length);
   settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }];
-  staged = null; previews.clear(); resetFilters(); closeDialog(); view = 'bank'; render();
-  notify(signature === undefined ? 'Đã thêm câu hỏi vào ngân hàng.' : 'Đã ghi đè ngân hàng câu hỏi.');
+  staged = null; duplicateReview = null; previews.clear(); resetFilters(); closeDialog(); view = 'bank'; render();
+  notify(replacing ? 'Đã ghi đè ngân hàng câu hỏi.' : 'Đã thêm câu hỏi vào ngân hàng.');
 }
 async function pickFile(accept: string): Promise<File | null> {
   return new Promise(resolve => {
@@ -572,6 +656,7 @@ async function loadJsonFile(file: File) {
 function field(id: string) { return (document.getElementById(id) as HTMLInputElement).value; }
 function invalidateImport() {
   staged = null;
+  duplicateReview = null;
   importIssue = null;
   document.querySelector('#import-preview')?.replaceChildren();
   document.querySelector('#modal-error')?.replaceChildren();
@@ -603,8 +688,8 @@ async function validateImport() {
     await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
     return;
   }
+  data = await readData();
   importSummary();
-  document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!.disabled = false;
   document.querySelector('#modal-error')!.textContent = '';
 }
 function importSummary() {
@@ -616,11 +701,70 @@ function importSummary() {
     document.querySelector('#import-preview')!.innerHTML = `<div class="inline-error"><details><summary><strong>${esc(target?.name)} › ${esc(topic)} · Câu ${importIssue.index + 1}${id ? ` · ID ${esc(id)}` : ''}</strong><br>${esc(importIssue.reason)} · Xem nhanh</summary><p>${esc(excerpt(source.question, 1000) || 'Thiếu nội dung câu hỏi.')}</p>${choices ? `<ol type="A">${choices}</ol>` : ''}</details></div>`;
     return;
   }
-  if (!staged) return;
-  const summary = field('import-mode') === 'replace'
+  if (!staged || !target) return;
+  const replacing = field('import-mode') === 'replace';
+  if (duplicateReview?.targetId !== target.id || duplicateReview.replacing !== replacing) {
+    duplicateReview = {
+      targetId: target.id, replacing, signature: JSON.stringify(target),
+      matches: findImportDuplicates(staged, target.questions), choices: new Map(), page: 0,
+    };
+  }
+  const review = duplicateReview;
+  const exact = review.matches.filter(match => match.kind === 'exact').length;
+  const similar = review.matches.length - exact;
+  const summary = replacing
     ? `Thay ${target?.questions.length ?? 0} câu hỏi và ${target ? topicsOf(target).length : 0} chủ đề của môn ${esc(target?.name)}. Bạn sẽ cần xác nhận trước khi ghi đè.`
     : `Thêm ${staged.length} câu vào ${esc(target?.name)}. Giữ lại các câu hỏi hiện có.`;
-  document.querySelector('#import-preview')!.innerHTML = `<div class="import-preview"><strong>${icon('check')} JSON hợp lệ · ${staged.length} câu hỏi</strong><div><span>${new Set(staged.map(q => q.topic)).size} chủ đề</span><span>${staged.filter(q => q.dynamic).length} câu động</span></div><p class="hint">${summary}</p></div>`;
+  const rows = review.matches.slice(review.page * 12, review.page * 12 + 12).map(match => {
+    const incoming = staged![match.index];
+    const chosen = duplicateChoice(match);
+    const compare = (question: Question) => `<p class="hint">${esc(question.topic)}</p>${questionBody(question, false)}${answerPreview(question)}`;
+    return `<details class="duplicate-entry"><summary>Câu ${match.index + 1} · ${match.kind === 'exact' ? 'Trùng nội dung' : 'Gần giống'} · ${esc(excerpt(incoming.question, 80))}</summary>
+      <div class="duplicate-compare"><section><h3>Câu trong file</h3>${compare(incoming)}</section><section><h3>${match.source === 'bank' ? 'Câu trong ngân hàng' : 'Câu trước đó trong file'}</h3>${compare(match.match)}</section></div>
+      <label>Cách xử lý<select data-duplicate-index="${match.index}">
+        ${chosen === '' ? '<option value="" selected disabled>Chọn cách xử lý</option>' : ''}
+        <option value="import"${selected('import', chosen)}>Nạp câu trong file</option>
+        <option value="skip"${selected('skip', chosen)}>Bỏ qua câu trong file</option>
+        ${replacing && match.source === 'bank' ? `<option value="preserve"${selected('preserve', chosen)}>Giữ câu đang có</option>` : ''}
+      </select></label></details>`;
+  }).join('');
+  const pages = Math.ceil(review.matches.length / 12);
+  document.querySelector('#import-preview')!.innerHTML = `<div class="import-preview"><strong>${icon('check')} JSON hợp lệ · ${staged.length} câu hỏi</strong><div><span>${staged.length - review.matches.length} câu mới</span><span>${exact} câu trùng</span><span>${similar} câu gần giống</span></div><p class="hint">${summary}</p></div>
+    ${rows ? `<div class="duplicate-list"><p class="hint">${replacing ? 'Khi ghi đè, hãy chọn cách xử lý từng câu gần giống.' : 'Mặc định nạp các câu trong file. Mở từng mục nếu muốn so sánh hoặc bỏ qua.'}</p>${rows}
+      ${pages > 1 ? `<div class="preset-actions">${button('duplicates-previous', 'Trang trước', 'secondary', review.page === 0 ? 'disabled' : '')}<span>${review.page + 1}/${pages}</span>${button('duplicates-next', 'Trang sau', 'secondary', review.page + 1 === pages ? 'disabled' : '')}</div>` : ''}
+    </div>` : ''}<p id="duplicate-status" class="hint" role="status"></p>`;
+  refreshDuplicateStatus();
+}
+
+function duplicateChoice(match: DuplicateMatch): DuplicateChoice | '' {
+  return duplicateReview?.choices.get(match.index) ??
+    (duplicateReview?.replacing && match.kind === 'similar' ? '' : 'import');
+}
+
+function selectedImportQuestions(): Question[] {
+  if (!staged || !duplicateReview) return [];
+  const matches = new Map(duplicateReview.matches.map(match => [match.index, match]));
+  const preserved = new Set<Question>();
+  return staged.flatMap((question, index) => {
+    const match = matches.get(index);
+    if (!match) return [question];
+    const choice = duplicateChoice(match);
+    if (choice === 'import') return [question];
+    if (choice !== 'preserve' || preserved.has(match.match)) return [];
+    preserved.add(match.match);
+    return [match.match];
+  });
+}
+
+function refreshDuplicateStatus() {
+  if (!duplicateReview) return;
+  const pending = duplicateReview.matches.filter(match => duplicateChoice(match) === '').length;
+  const count = selectedImportQuestions().length;
+  const confirm = document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!;
+  confirm.disabled = pending > 0 || count === 0;
+  document.querySelector('#duplicate-status')!.textContent = pending
+    ? `Còn ${pending} câu gần giống cần duyệt.`
+    : `${count} câu sẽ được lưu.`;
 }
 function excerpt(value: unknown, limit = 160): string {
   if (typeof value !== 'string') return '';
@@ -862,7 +1006,12 @@ async function saveCatalogName() {
         if (target) throw new Error('Tên môn đã tồn tại.');
         nextId = crypto.randomUUID();
         draft.subjects.push({ id: nextId, name: change.name, createdAt: Date.now(), updatedAt: Date.now(), questions: [], topics: [] });
-      } else nextId = renameSubject(draft, change.sourceId, change.name);
+      } else {
+        nextId = renameSubject(draft, change.sourceId, change.name);
+        for (const preset of draft.preferences?.examPresets ?? []) {
+          if (preset.subjectId === change.sourceId) preset.subjectId = nextId;
+        }
+      }
     } else {
       const subject = subjectById(draft, change.subjectId);
       const topics = topicsOf(subject);
@@ -895,7 +1044,7 @@ async function deleteQuestion(id: string, skipFutureConfirmation: boolean) {
 
 async function finishExam() {
   const activeId = data.active?.id;
-  if (!activeId) return;
+  if (!activeId) return false;
   await commit(draft => {
     const a = draft.active;
     if (!a || a.id !== activeId) return;
@@ -903,9 +1052,11 @@ async function finishExam() {
     if (!draft.history.some(old => old.id === a.id)) draft.history.push(a);
     draft.active = null;
   });
-  if (data.history.some(a => a.id === activeId)) { reviewReturn = 'history'; reviewId = activeId; reviewIndex = 0; questionFilter = 'all'; view = 'review'; }
+  const submitted = data.history.some(a => a.id === activeId);
+  if (submitted) { reviewReturn = 'history'; reviewId = activeId; reviewIndex = 0; questionFilter = 'all'; view = 'review'; }
   else view = 'history';
   closeDialog(); render(); window.scrollTo({ top: 0 });
+  return submitted;
 }
 function updateClock() {
   const a = data.active;
@@ -920,7 +1071,7 @@ setInterval(async () => {
   updateClock();
   if (data.active?.deadline && Date.now() >= data.active.deadline && !busy) {
     busy = true;
-    try { await finishExam(); notify('Đã hết giờ. Bài làm đã được nộp và lưu.'); }
+    try { if (await finishExam()) notify('Đã hết giờ. Bài làm đã được nộp và lưu.'); }
     catch (error) { notify(`Chưa lưu được bài hết giờ. ${(error as Error).message}`, true); }
     finally { busy = false; }
   }
@@ -1041,6 +1192,7 @@ async function handleAction(action: string, element: HTMLElement) {
       await commit(draft => {
         if (JSON.stringify(subjectById(draft, pending.id)) !== pending.signature) throw new Error('Môn học đã thay đổi. Hãy mở lại để kiểm tra số câu trước khi xóa.');
         draft.subjects = draft.subjects.filter(s => s.id !== pending.id);
+        if (draft.preferences?.examPresets) draft.preferences.examPresets = draft.preferences.examPresets.filter(preset => preset.subjectId !== pending.id);
       });
       deletingSubject = null; closeDialog(); resetFilters(); render(); catalogDialog('subject'); break;
     }
@@ -1079,6 +1231,84 @@ async function handleAction(action: string, element: HTMLElement) {
       render();
       break;
     case 'clear-history-range': historyRange = null; render(); break;
+    case 'exam-presets': examPresetsDialog(); break;
+    case 'edit-exam-preset': {
+      const preset = data.preferences?.examPresets?.find(item => item.id === id && item.subjectId === subjectId);
+      if (id && !preset) throw new Error('Mẫu đề này không còn tồn tại.');
+      editExamPresetDialog(preset);
+      break;
+    }
+    case 'save-exam-preset': {
+      const name = field('exam-preset-name').trim();
+      const topic = currentStudyTopic();
+      const snapshot = structuredClone(settings);
+      const targetId = subjectId;
+      if (!name || name.length > 80) throw new Error('Nhập tên mẫu từ 1 đến 80 ký tự.');
+      if (!validExamSettings(snapshot)) throw new Error('Kiểm tra lại số câu, thời gian và cách phân bố trước khi lưu.');
+      await commit(draft => {
+        subjectById(draft, targetId);
+        const presets = ensurePreferences(draft).examPresets ??= [];
+        if (presets.some(item => item.subjectId === targetId && item.id !== id && nameKey(item.name) === nameKey(name))) throw new Error('Môn này đã có mẫu cùng tên.');
+        const index = presets.findIndex(item => item.id === id && item.subjectId === targetId);
+        if (id && index < 0) throw new Error('Mẫu đề này không còn tồn tại.');
+        const preset = { id: id || crypto.randomUUID(), subjectId: targetId, name, settings: snapshot, ...(topic === null ? {} : { topic }) };
+        if (index < 0) presets.push(preset);
+        else presets[index] = preset;
+      });
+      examPresetsDialog();
+      notify('Đã lưu mẫu đề.');
+      break;
+    }
+    case 'apply-exam-preset': {
+      data = await readData();
+      const preset = data.preferences?.examPresets?.find(item => item.id === id && item.subjectId === subjectId);
+      if (!preset || !currentSubject()) throw new Error('Mẫu hoặc môn học này không còn tồn tại.');
+      settings = structuredClone(preset.settings);
+      studyTopic = preset.topic === undefined ? null : { subjectId, name: preset.topic };
+      setupFeedback = null;
+      closeDialog();
+      render();
+      notify(`Đã dùng mẫu “${preset.name}”.`);
+      break;
+    }
+    case 'delete-exam-preset': {
+      const preset = data.preferences?.examPresets?.find(item => item.id === id && item.subjectId === subjectId);
+      if (preset) confirmDialog('Xóa mẫu đề?', `Xóa mẫu “${esc(preset.name)}” của môn này?`, 'confirm-delete-exam-preset', 'Xóa mẫu', `data-id="${esc(id)}"`, true);
+      break;
+    }
+    case 'confirm-delete-exam-preset':
+      await commit(draft => {
+        const prefs = ensurePreferences(draft);
+        prefs.examPresets = (prefs.examPresets ?? []).filter(preset => preset.id !== id || preset.subjectId !== subjectId);
+      });
+      examPresetsDialog();
+      break;
+    case 'study-topic': {
+      data = await readData();
+      const subject = data.subjects.find(item => item.id === id);
+      const topic = element.dataset.topic;
+      if (!subject || topic === undefined) throw new Error('Môn học này không còn trong Ngân hàng.');
+      subjectId = subject.id;
+      setupSubjectBeforeJump = null;
+      setupFeedback = null;
+      studyTopic = { subjectId, name: topic };
+      settings.advanced = false;
+      settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, subject.questions.length) }];
+      settings.count = Math.min(10, subject.questions.filter(question => question.topic === topic).length) || 1;
+      settings.mode = 'practice';
+      settings.duration = rememberDuration ? data.preferences?.practiceDuration ?? 45 : 45;
+      resetFilters();
+      goToSetup();
+      document.getElementById('main')?.focus();
+      break;
+    }
+    case 'clear-study-topic': {
+      studyTopic = null;
+      setupFeedback = null;
+      settings.count = Math.min(settings.count, currentSubject()?.questions.length ?? 0);
+      render();
+      break;
+    }
     case 'dashboard-dates': {
       dashboardFrom = field('dashboard-from');
       dashboardTo = field('dashboard-to');
@@ -1193,25 +1423,48 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'validate-json': await validateImport(); break;
     case 'confirm-import': {
       requireBank();
-      if (!staged) throw new Error('Hãy kiểm tra JSON trước khi nạp.');
-      const target = field('import-target');
-      if (field('import-mode') === 'replace') {
-        const subject = subjectById(await readData(), target);
-        replacingBank = { targetId: target, signature: JSON.stringify(subject), questions: structuredClone(staged) };
-        document.querySelector('#import-confirmation')!.innerHTML = `<p>Bạn có chắc chắn muốn ghi đè ngân hàng câu hỏi của môn <strong>“${esc(subject.name)}”</strong> không?</p><p>Toàn bộ <strong>${subject.questions.length} câu hỏi hiện có</strong> và <strong>${topicsOf(subject).length} chủ đề hiện có</strong>, kể cả chủ đề rỗng, sẽ được thay bằng <strong>${staged.length} câu hỏi mới</strong> và <strong>${new Set(staged.map(q => q.topic)).size} chủ đề mới</strong>. Thao tác này không thể hoàn tác. Nếu muốn giữ lại ngân hàng cũ, hãy xuất bản sao lưu trước khi tiếp tục.</p><p class="hint">Các môn học khác, lịch sử làm bài và bài đang làm được giữ nguyên.</p>`;
+      const review = duplicateReview;
+      if (!staged || !review) throw new Error('Hãy kiểm tra JSON trước khi nạp.');
+      if (review.matches.some(match => !duplicateChoice(match))) throw new Error('Hãy duyệt từng câu gần giống.');
+      const questions = selectedImportQuestions();
+      if (!questions.length) throw new Error('Hãy chọn ít nhất một câu để lưu.');
+      const { targetId, signature } = review;
+      if (review.replacing) {
+        const subject = subjectById(await readData(), targetId);
+        if (JSON.stringify(subject) !== signature) throw new Error('Ngân hàng câu hỏi đã thay đổi ở cửa sổ khác. Hãy kiểm tra JSON và rà trùng lại.');
+        replacingBank = { targetId, signature, questions: structuredClone(questions) };
+        document.querySelector('#import-confirmation')!.innerHTML = `<p>Bạn có chắc chắn muốn ghi đè ngân hàng câu hỏi của môn <strong>“${esc(subject.name)}”</strong> không?</p><p>Toàn bộ <strong>${subject.questions.length} câu hỏi hiện có</strong> và <strong>${topicsOf(subject).length} chủ đề hiện có</strong>, kể cả chủ đề rỗng, sẽ được thay bằng <strong>${questions.length} câu hỏi ${[...review.choices.values()].includes('preserve') ? 'trong kết quả' : 'mới'}</strong> và <strong>${new Set(questions.map(q => q.topic)).size} chủ đề mới</strong>. Thao tác này không thể hoàn tác. Nếu muốn giữ lại ngân hàng cũ, hãy xuất bản sao lưu trước khi tiếp tục.</p><p class="hint">Các môn học khác, lịch sử làm bài và bài đang làm được giữ nguyên.</p>`;
         showImportConfirmation(true);
-      } else await saveImportedQuestions(target, staged);
+      } else await saveImportedQuestions(targetId, questions, false, signature);
       break;
     }
-    case 'cancel-replace-import': replacingBank = null; showImportConfirmation(false); break;
+    case 'duplicates-previous': case 'duplicates-next':
+      if (duplicateReview) {
+        duplicateReview.page += action === 'duplicates-next' ? 1 : -1;
+        importSummary();
+        document.querySelector<HTMLElement>('.duplicate-entry summary')?.focus();
+      }
+      break;
+    case 'cancel-replace-import': {
+      replacingBank = null;
+      data = await readData();
+      const current = data.subjects.find(subject => subject.id === duplicateReview?.targetId);
+      if (!current) invalidateImport();
+      else if (JSON.stringify(current) !== duplicateReview?.signature) {
+        duplicateReview = null;
+        importSummary();
+      }
+      showImportConfirmation(false);
+      break;
+    }
     case 'confirm-replace-import': {
       requireBank();
       if (!replacingBank || document.querySelector<HTMLElement>('#import-confirmation')?.hidden !== false) throw new Error('Hãy kiểm tra JSON và xác nhận lại trước khi ghi đè.');
       const { targetId, questions, signature } = replacingBank;
-      await saveImportedQuestions(targetId, questions, signature);
+      await saveImportedQuestions(targetId, questions, true, signature);
       break;
     }
-    case 'subject': subjectId = id; setupFeedback = null; settings.count = Math.min(settings.count, currentSubject()!.questions.length); settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }]; resetFilters(); render(); break;
+    case 'subject': subjectId = id; studyTopic = null; setupFeedback = null; settings.count = Math.min(settings.count, currentSubject()!.questions.length); settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }]; resetFilters(); render(); break;
     case 'allocation': settings.advanced = element.dataset.value === 'advanced'; render(); break;
     case 'preset-count': settings.count = Number(element.dataset.count); render(); break;
     case 'add-rule': if (settings.rules.length < 30) settings.rules.push({ topic: '*', difficulty: '*', count: 1 }); render(); break;
@@ -1219,9 +1472,11 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'start': {
       const subject = currentSubject();
       if (!subject) return;
+      const topic = currentStudyTopic();
+      const pool = setupPool(subject);
       let attempt: Attempt;
       setupFeedback = null;
-      try { attempt = createAttempt(subject.id, subject.name, subject.questions, settings); }
+      try { attempt = createAttempt(subject.id, subject.name, pool, topic === null ? settings : { ...settings, advanced: false }); }
       catch (error) {
         const issues = error instanceof QuestionGenerationError ? error.failures.map(({ question, reason }) => ({
           subjectId: subject.id, subjectName: subject.name, questionId: question.id, storageKey: question.storageKey,
@@ -1234,12 +1489,12 @@ async function handleAction(action: string, element: HTMLElement) {
         break;
       }
       await commit(draft => {
-        if (draft.active) throw new Error('Bạn có bài đang làm. Hãy tiếp tục và nộp bài trước khi tạo đề mới.');
+        if (draft.active) throw new Error('Bạn có bài đang làm. Hãy hoàn thành hoặc bỏ bài đó trước khi tạo đề mới.');
         const latest = draft.subjects.find(s => s.id === subject.id);
         if (!latest || latest.updatedAt !== subject.updatedAt) throw new Error('Ngân hàng câu hỏi đã thay đổi ở tab khác. Hãy thử lại.');
         draft.active = attempt;
       });
-      view = 'exam'; questionFilter = 'all'; render(); window.scrollTo({ top: 0 }); break;
+      openActiveAttempt(); break;
     }
     case 'resume': data = await readData(); if (!data.active) throw new Error('Bài làm đã được nộp hoặc thay đổi.'); view = 'exam'; questionFilter = 'all'; render(); break;
     case 'answer': {
@@ -1253,11 +1508,50 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'jump': await navigateQuestion(Number(element.dataset.index)); break;
     case 'previous': case 'next': await navigateQuestion((view === 'review' ? reviewIndex : data.active?.current ?? 0) + (action === 'next' ? 1 : -1)); break;
     case 'palette-filter': questionFilter = element.dataset.value!; render(); break;
-    case 'leave-exam': if (view === 'review') { view = reviewReturn; render(); } else confirmDialog('Tạm rời bài làm?', 'Câu trả lời đã được lưu. Đồng hồ của bài có giới hạn thời gian sẽ tiếp tục chạy khi bạn rời màn hình.', 'save-leave', 'Lưu và thoát'); break;
+    case 'leave-exam':
+      if (view === 'review') { view = reviewReturn; render(); }
+      else showDialog('Tạm rời bài làm?', '<p>Câu trả lời đã được lưu. Đồng hồ của bài có giới hạn thời gian sẽ tiếp tục chạy khi bạn rời màn hình.</p>',
+        button('discard-attempt', 'Bỏ bài', 'text danger') + button('close-dialog', 'Làm tiếp') + button('save-leave', 'Lưu và thoát', 'primary'));
+      break;
+    case 'discard-attempt':
+      if (data.active) confirmDialog('Bỏ bài đang làm?', 'Câu trả lời của bài này sẽ bị xóa. Bài bị bỏ sẽ không xuất hiện trong Lịch sử và Dashboard.',
+        'confirm-discard-attempt', 'Bỏ bài', `data-id="${esc(data.active.id)}"`, true);
+      break;
+    case 'confirm-discard-attempt': {
+      let discarded = false;
+      await commit(draft => {
+        discarded = draft.active?.id === id;
+        if (discarded) draft.active = null;
+      });
+      closeDialog();
+      view = 'setup';
+      render();
+      notify(discarded ? 'Đã bỏ bài đang làm.' : 'Bài làm đã thay đổi. Hãy kiểm tra Lịch sử hoặc bài đang mở.', !discarded);
+      break;
+    }
     case 'save-leave': closeDialog(); view = 'setup'; render(); break;
     case 'submit': if (data.active) { const s = stats(data.active); confirmDialog('Nộp bài làm?', `Bạn đã trả lời <strong>${s.answered}/${data.active.questions.length}</strong> câu. Còn <strong>${s.blank} câu chưa trả lời</strong> và <strong>${data.active.flags.filter(Boolean).length} câu đánh dấu</strong>.`, 'confirm-submit', 'Nộp bài'); } break;
-    case 'confirm-submit': await finishExam(); notify('Đã nộp bài và lưu kết quả.'); break;
+    case 'confirm-submit': if (await finishExam()) notify('Đã nộp bài và lưu kết quả.'); break;
     case 'review': reviewReturn = view === 'dashboard' ? 'dashboard' : 'history'; reviewId = id; reviewIndex = 0; questionFilter = 'all'; view = 'review'; render(); window.scrollTo({ top: 0 }); break;
+    case 'retry-attempt': {
+      data = await readData();
+      if (data.active) throw new Error('Hãy hoàn thành hoặc bỏ bài đang làm trước khi luyện lại.');
+      const source = data.history.find(item => item.id === id);
+      if (!source) throw new Error('Không tìm thấy lượt làm trong Lịch sử.');
+      retryDialog(source);
+      break;
+    }
+    case 'start-retry': {
+      const includeBlank = document.querySelector<HTMLInputElement>('#retry-blanks')?.checked ?? false;
+      await commit(draft => {
+        if (draft.active) throw new Error('Hãy hoàn thành hoặc bỏ bài đang làm trước khi luyện lại.');
+        const source = draft.history.find(item => item.id === id);
+        if (!source) throw new Error('Không tìm thấy lượt làm trong Lịch sử.');
+        draft.active = retryMissedQuestions(source, includeBlank);
+      });
+      openActiveAttempt();
+      break;
+    }
     case 'delete-attempt': confirmDialog('Xóa lượt làm?', 'Lượt làm này sẽ được xóa khỏi lịch sử.', 'confirm-delete-attempt', 'Xóa lượt làm', `data-id="${esc(id)}"`, true); break;
     case 'confirm-delete-attempt': await commit(d => { d.history = d.history.filter(a => a.id !== id); }); closeDialog(); render(); notify('Đã xóa lượt làm.'); break;
     case 'clear-history': confirmDialog('Xóa toàn bộ lịch sử?', `${data.history.length} lượt làm sẽ bị xóa. Bạn có thể xuất bản sao lưu trong Cài đặt trước khi thực hiện.`, 'confirm-clear-history', 'Xóa lịch sử', '', true); break;
@@ -1275,7 +1569,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'confirm-restore': {
       if (!pendingRestore) return;
       const restored = pendingRestore;
-      await commit(d => { Object.assign(d, restored, { revision: d.revision, notifications: restored.notifications }); });
+      await commit(d => { Object.assign(d, restored, { revision: d.revision, notifications: restored.notifications, preferences: restored.preferences }); });
       pendingRestore = null; previews.clear(); resetFilters(); closeDialog(); view = 'setup'; render(); notify('Đã khôi phục dữ liệu.'); break;
     }
     case 'open-data-folder': {
@@ -1349,6 +1643,17 @@ document.addEventListener('focusin', event => {
 });
 document.addEventListener('change', async event => {
   const target = event.target as HTMLInputElement;
+  if (target.id === 'retry-blanks') {
+    const start = document.querySelector<HTMLButtonElement>('[data-action="start-retry"]');
+    const source = data.history.find(item => item.id === start?.dataset.id);
+    if (source && start) {
+      const { wrong, blank } = stats(source);
+      const count = wrong + (target.checked ? blank : 0);
+      start.disabled = count === 0;
+      document.querySelector('#retry-count')!.textContent = `${count} câu sẽ được luyện lại.`;
+    }
+    return;
+  }
   if (target.id === 'editor-math' || target.id === 'editor-symbol') {
     if (target.value) insertProse(target.value);
     target.value = '';
@@ -1406,9 +1711,14 @@ document.addEventListener('change', async event => {
   if (target.matches('[data-topic-select]')) { if (target.checked) topicDraft.add(target.dataset.topicSelect!); else topicDraft.delete(target.dataset.topicSelect!); }
   if (target.id === 'difficulty-filter') { difficultyFilter = target.value; bankPage = 0; render(); }
   if (target.id === 'import-target' || target.id === 'import-mode') importSummary();
+  if (target.dataset.duplicateIndex !== undefined && duplicateReview) {
+    duplicateReview.choices.set(Number(target.dataset.duplicateIndex), target.value as DuplicateChoice);
+    refreshDuplicateStatus();
+    return;
+  }
   const setting = target.dataset.setting;
   if (!setting) return;
-  if (setting === 'subject') { subjectId = target.value; resetFilters(); render(); return; }
+  if (setting === 'subject') { subjectId = target.value; studyTopic = null; resetFilters(); render(); return; }
   // Updating a number must preserve the button receiving the user's next click after blur.
   if (setting === 'count' || setting === 'duration' || setting === 'rule-count') {
     if (setting === 'rule-count') settings.rules[Number(target.dataset.index)].count = Number(target.value);
@@ -1424,6 +1734,7 @@ document.addEventListener('change', async event => {
     const summary = root.querySelector('.exam-summary strong');
     if (summary) summary.innerHTML = `${total}<small> câu</small>`;
     root.querySelectorAll<HTMLElement>('[data-action="preset-count"]').forEach(button => button.classList.toggle('selected', Number(button.dataset.count) === settings.count));
+    if (setting !== 'duration') refreshAllocationProblem();
     return;
   }
   if (setting.startsWith('rule-')) {

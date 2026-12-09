@@ -180,6 +180,118 @@ test('desktop settings confirm storage changes and offer a manual update when au
   } finally { app.dom.window.close(); }
 });
 
+test('review retries saved dynamic questions and Dashboard starts a subject-specific practice', async () => {
+  const app = await openApp();
+  let second: Awaited<ReturnType<typeof openApp>> | undefined;
+  try {
+    await app.importFixture();
+    await app.click('navigate', '[data-view="setup"]');
+    await app.click('start');
+    const original = (await app.stored()).active!;
+    const index = original.questions.findIndex(question => question.topic === 'Bộ nhớ');
+    assert.notEqual(index, -1);
+    await app.click('jump', `[data-index="${index}"]`);
+    await app.click('answer', `[data-index="${1 - original.questions[index].answer}"]`);
+    await app.click('submit');
+    await app.click('confirm-submit');
+    await app.click('retry-attempt');
+    assert.match(app.w.document.querySelector('#retry-count')!.textContent!, /1 câu/);
+    app.change('#retry-blanks', true);
+    assert.match(app.w.document.querySelector('#retry-count')!.textContent!, /3 câu/);
+    app.change('#retry-blanks', false);
+    await app.click('start-retry');
+    const retried = (await app.stored()).active!;
+    assert.equal(retried.mode, 'practice');
+    assert.equal(retried.deadline, null);
+    assert.deepEqual(retried.questions, [original.questions[index]]);
+    assert.deepEqual(retried.answers, [null]);
+    assert.deepEqual(retried.flags, [false]);
+
+    await app.click('leave-exam');
+    await app.click('discard-attempt');
+    await app.click('confirm-discard-attempt');
+    const afterDiscard = await app.stored();
+    assert.equal(afterDiscard.active, null);
+    assert.equal(afterDiscard.history.length, 1);
+
+    await app.click('navigate', '[data-view="dashboard"]');
+    await app.click('study-topic', '[data-topic="Bộ nhớ"]');
+    assert.match(app.w.document.querySelector('.study-topic')!.textContent!, /Bộ nhớ/);
+    assert.equal(app.w.document.querySelector<HTMLInputElement>('#question-count')!.max, '1');
+    app.change('[data-setting="duration"]', '1');
+    await app.click('start');
+    const scoped = (await app.stored()).active!;
+    assert.equal(scoped.mode, 'practice');
+    assert.deepEqual(scoped.questions.map(question => question.topic), ['Bộ nhớ']);
+
+    second = await openApp(app.factory);
+    await app.click('leave-exam');
+    await app.click('discard-attempt');
+    second.w.Date.now = () => scoped.deadline!;
+    await second.tick();
+    await app.click('confirm-discard-attempt');
+    const afterDeadline = await app.stored();
+    assert.equal(afterDeadline.active, null);
+    assert.equal(afterDeadline.history.filter(attempt => attempt.id === scoped.id).length, 1);
+  } finally { app.dom.window.close(); second?.dom.window.close(); }
+});
+
+test('exam presets survive reopening and preflight names overlapping groups', async () => {
+  const app = await openApp();
+  let reopened: Awaited<ReturnType<typeof openApp>> | undefined;
+  try {
+    await app.importFixture();
+    await app.click('navigate', '[data-view="setup"]');
+    await app.click('allocation', '[data-value="advanced"]');
+    app.change('[data-setting="rule-topic"][data-index="0"]', 'Bộ nhớ');
+    app.change('[data-setting="rule-count"][data-index="0"]', '1');
+    await app.click('add-rule');
+    app.change('[data-setting="rule-topic"][data-index="1"]', 'Bộ nhớ');
+    assert.match(app.w.document.querySelector('#allocation-check')!.textContent!, /nhóm 2.*xuống 0/);
+    app.change('[data-setting="rule-count"][data-index="1"]', '0');
+    assert.equal(app.w.document.querySelector('#allocation-check')!.textContent, '');
+    app.change('[data-setting="duration"]', '17');
+    await app.click('exam-presets');
+    await app.click('edit-exam-preset');
+    app.change('#exam-preset-name', 'Ôn bộ nhớ');
+    await app.click('save-exam-preset');
+
+    reopened = await openApp(app.factory);
+    await reopened.click('exam-presets');
+    await reopened.click('apply-exam-preset');
+    assert.equal(reopened.w.document.querySelector<HTMLInputElement>('#duration')!.value, '17');
+    assert.equal(reopened.w.document.querySelector<HTMLSelectElement>('[data-setting="rule-topic"][data-index="0"]')!.value, 'Bộ nhớ');
+    await reopened.click('start');
+    assert.deepEqual((await reopened.stored()).active!.questions.map(question => question.topic), ['Bộ nhớ']);
+  } finally { app.dom.window.close(); reopened?.dom.window.close(); }
+});
+
+test('import flags exact duplicates and requires per-question review before replacing similar items', async () => {
+  const app = await openApp();
+  try {
+    await app.importFixture();
+    const original = (await app.stored()).subjects[0].questions[0];
+    await app.click('import');
+    app.change('#json-input', JSON.stringify([fixture[0], { ...fixture[1], question: 'Một nội dung hoàn toàn khác' }]));
+    await app.click('validate-json');
+    assert.match(app.w.document.querySelector('#import-preview')!.textContent!, /1 câu trùng/);
+    app.change('[data-duplicate-index="0"]', 'skip');
+    await app.click('confirm-import');
+    assert.equal((await app.stored()).subjects[0].questions.length, 4);
+
+    await app.click('import');
+    app.change('#import-mode', 'replace');
+    app.change('#json-input', JSON.stringify([{ ...fixture[0], options: ['O(n)', 'O(log n)', 'O(1)'] }]));
+    await app.click('validate-json');
+    assert.match(app.w.document.querySelector('#duplicate-status')!.textContent!, /1 câu gần giống/);
+    assert.ok(app.w.document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!.disabled);
+    app.change('[data-duplicate-index="0"]', 'preserve');
+    await app.click('confirm-import');
+    await app.click('confirm-replace-import');
+    assert.deepEqual((await app.stored()).subjects[0].questions, [original]);
+  } finally { app.dom.window.close(); }
+});
+
 test('normal UI entry points import JSON, generate dynamic previews, submit and review snapshots', async () => {
   const app = await openApp();
   try {

@@ -32,6 +32,13 @@ export interface ExamSettings {
   advanced: boolean;
   rules: Rule[];
 }
+export interface ExamPreset {
+  id: string;
+  subjectId: string;
+  name: string;
+  settings: ExamSettings;
+  topic?: string;
+}
 export interface Attempt {
   id: string;
   subject: string;
@@ -46,7 +53,7 @@ export interface Attempt {
   current: number;
 }
 export interface AppData {
-  preferences?: { rememberDuration: boolean; examDuration: number; practiceDuration: number; confirmQuestionDelete?: boolean; theme?: 'light' | 'dark' | 'system' };
+  preferences?: { rememberDuration: boolean; examDuration: number; practiceDuration: number; confirmQuestionDelete?: boolean; theme?: 'light' | 'dark' | 'system'; examPresets?: ExamPreset[] };
   version: 1;
   revision: number;
   subjects: Subject[];

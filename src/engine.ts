@@ -1,5 +1,6 @@
 import jsep from 'jsep';
 import type { AppData, Attempt, Difficulty, ExamSettings, Question, Rule } from './types';
+import { validExamPreset } from './presets.ts';
 import { codeSlots, contentParts, imageSlots, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
 
 type Value = number | string | boolean | null | Value[];
@@ -262,36 +263,64 @@ export function matches(q: Question, rule: Rule): boolean {
 }
 
 // Bipartite matching allocates overlapping rules without losing an available valid allocation.
-export function selectQuestions(questions: Question[], rules: Rule[]): Question[] {
-  if (!rules.length || rules.some(r => !Number.isInteger(r.count) || r.count < 0)) throw new Error('Số câu yêu cầu chưa hợp lệ.');
-  const total = rules.reduce((n, r) => n + r.count, 0);
-  if (total > questions.length) throw new Error(`Ngân hàng thiếu ${total - questions.length} câu. Hãy giảm số câu hoặc nạp thêm câu hỏi.`);
-  const slots = rules.flatMap(rule => Array.from({ length: rule.count }, () => rule));
-  if (!slots.length) throw new Error('Vui lòng chọn ít nhất một câu hỏi.');
-  const candidates = slots.map(rule => shuffle(questions.map((q, i) => matches(q, rule) ? i : -1).filter(i => i >= 0)));
+export function selectQuestions(questions: Question[], rules: Rule[], randomize = true): Question[] {
+  if (!rules.length || rules.some(r => !Number.isSafeInteger(r.count) || r.count < 0)) throw new Error('Số câu yêu cầu chưa hợp lệ.');
+  if (!rules.some(rule => rule.count)) throw new Error('Vui lòng chọn ít nhất một câu hỏi.');
+  const candidates: number[][] = [];
   const owners = new Map<number, number>();
-  function allocate(slot: number, seen: Set<number>): boolean {
-    for (const q of candidates[slot]) {
-      if (seen.has(q)) continue;
-      seen.add(q);
-      const owner = owners.get(q);
-      if (owner === undefined || allocate(owner, seen)) { owners.set(q, slot); return true; }
+  function allocate(slot: number): boolean {
+    const pending = [slot];
+    const reachedFrom = new Map<number, number>();
+    const displaced = new Map<number, number>();
+    const scanned = new Set<number[]>();
+    for (let i = 0; i < pending.length; i++) {
+      const current = pending[i];
+      const eligible = candidates[current];
+      if (scanned.has(eligible)) continue;
+      scanned.add(eligible);
+      for (const question of eligible) {
+        if (reachedFrom.has(question)) continue;
+        reachedFrom.set(question, current);
+        const owner = owners.get(question);
+        if (owner === undefined) {
+          let freeQuestion: number | undefined = question;
+          while (freeQuestion !== undefined) {
+            const newOwner: number = reachedFrom.get(freeQuestion)!;
+            owners.set(freeQuestion, newOwner);
+            freeQuestion = displaced.get(newOwner);
+          }
+          return true;
+        }
+        displaced.set(owner, question);
+        pending.push(owner);
+      }
     }
     return false;
   }
-  let slot = 0;
   for (const [index, rule] of rules.entries()) {
-    let missing = 0;
-    for (let assigned = 0; assigned < rule.count; assigned++, slot++) {
-      if (!allocate(slot, new Set())) missing++;
-    }
-    if (missing) {
+    if (!rule.count) continue;
+    const indices = questions.flatMap((question, i) => matches(question, rule) ? [i] : []);
+    const eligible = randomize ? shuffle(indices) : indices;
+    let free = 0;
+    for (let assigned = 0; assigned < rule.count; assigned++) {
+      const slot = candidates.length;
+      candidates.push(eligible);
+      while (free < eligible.length && owners.has(eligible[free])) free++;
+      if (free < eligible.length) {
+        owners.set(eligible[free++], slot);
+        continue;
+      }
+      if (owners.size < questions.length && allocate(slot)) continue;
       const topic = rule.topic === '*' ? 'Tất cả chủ đề' : rule.topic;
       const difficulty = ({ easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' })[rule.difficulty as Difficulty];
-      throw new Error(`Không đủ câu cho nhóm ${index + 1} (${topic}${difficulty ? ` · ${difficulty}` : ''}), còn thiếu ${missing} câu. Hãy giảm số câu hoặc đổi bộ lọc.`);
+      throw new Error(`Không đủ câu cho nhóm ${index + 1} (${topic}${difficulty ? ` · ${difficulty}` : ''}). Hãy giảm nhóm từ ${rule.count} xuống ${assigned} câu hoặc đổi bộ lọc.`);
     }
   }
   return [...owners.entries()].sort((a, b) => a[1] - b[1]).map(([index]) => questions[index]);
+}
+
+export function examRules(settings: ExamSettings): Rule[] {
+  return settings.advanced ? settings.rules : [{ topic: '*', difficulty: '*', count: settings.count }];
 }
 
 export class QuestionGenerationError extends Error {
@@ -302,8 +331,7 @@ export class QuestionGenerationError extends Error {
 
 export function createAttempt(subjectId: string, subject: string, questions: Question[], settings: ExamSettings): Attempt {
   if (!Number.isInteger(settings.duration) || settings.duration < 0 || settings.duration > 600) throw new Error('Thời gian cần là số nguyên từ 0 đến 600 phút.');
-  const rules = settings.advanced ? settings.rules : [{ topic: '*', difficulty: '*', count: settings.count }];
-  let chosen = selectQuestions(questions, rules);
+  let chosen = selectQuestions(questions, examRules(settings));
   if (settings.shuffleQuestions) chosen = shuffle(chosen);
   const prepared: Question[] = [];
   const failures: QuestionGenerationError['failures'] = [];
@@ -319,12 +347,25 @@ export function createAttempt(subjectId: string, subject: string, questions: Que
     prepared.push({ ...q, options: ordered.map(o => o.text), answer: ordered.findIndex(o => o.correct) });
   }
   if (failures.length) throw new QuestionGenerationError(failures);
+  return beginAttempt(subjectId, subject, prepared, settings.mode, settings.duration);
+}
+
+function beginAttempt(subjectId: string, subject: string, questions: Question[], mode: Attempt['mode'], duration: number): Attempt {
   const startedAt = Date.now();
   return {
-    id: crypto.randomUUID(), subjectId, subject, mode: settings.mode, startedAt,
-    deadline: settings.duration ? startedAt + settings.duration * 60000 : null,
-    questions: prepared, answers: prepared.map(() => null), flags: prepared.map(() => false), current: 0,
+    id: crypto.randomUUID(), subjectId, subject, mode, startedAt,
+    deadline: duration ? startedAt + duration * 60000 : null,
+    questions, answers: questions.map(() => null), flags: questions.map(() => false), current: 0,
   };
+}
+
+export function retryMissedQuestions(source: Attempt, includeBlank: boolean): Attempt {
+  const questions = source.questions.filter((question, index) => {
+    const answer = source.answers[index];
+    return answer === null ? includeBlank : answer !== question.answer;
+  });
+  if (!questions.length) throw new Error('Hãy chọn ít nhất một câu để luyện lại.');
+  return beginAttempt(source.subjectId, source.subject, structuredClone(questions), 'practice', 0);
 }
 
 export function stats(attempt: Attempt) {
@@ -365,6 +406,9 @@ export function validateBackup(input: unknown): AppData {
   if (preferences && (typeof preferences.rememberDuration !== 'boolean' || [preferences.examDuration, preferences.practiceDuration].some(value => !Number.isInteger(value) || value < 0 || value > 600))) throw new Error('Cấu hình thời gian trong bản sao lưu không hợp lệ.');
   if (preferences?.theme && !['light', 'dark', 'system'].includes(preferences.theme)) throw new Error('Chế độ hiển thị không hợp lệ.');
   if (preferences?.confirmQuestionDelete !== undefined && typeof preferences.confirmQuestionDelete !== 'boolean') throw new Error('Cấu hình xác nhận xóa không hợp lệ.');
+  if (preferences?.examPresets !== undefined && (!Array.isArray(preferences.examPresets) ||
+    !preferences.examPresets.every(preset => validExamPreset(preset) && subjectIds.has(preset.subjectId)) ||
+    new Set(preferences.examPresets.map(preset => preset.id)).size !== preferences.examPresets.length)) throw new Error('Danh sách mẫu đề không hợp lệ.');
   const notifications = data.notifications;
   if (notifications !== undefined && (!Array.isArray(notifications) || notifications.some(notice =>
     !notice || typeof notice.id !== 'string' || typeof notice.operation !== 'string' || typeof notice.reason !== 'string' ||
