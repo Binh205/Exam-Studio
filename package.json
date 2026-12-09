@@ -1,0 +1,58 @@
+{
+  "name": "exam-studio",
+  "version": "0.4.1",
+  "description": "Ứng dụng ôn luyện và thi thử offline",
+  "author": "Exam Studio",
+  "main": "desktop/main.cjs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5173 --strictPort",
+    "test": "node --experimental-transform-types --test tests/*.test.ts",
+    "desktop": "cargo tauri dev",
+    "desktop:electron": "npm run build && electron .",
+    "package:win": "cargo tauri build --bundles nsis",
+    "package:mac": "cargo tauri build --bundles dmg",
+    "package:linux": "cargo tauri build --bundles deb"
+  },
+  "build": {
+    "appId": "com.examstudio.app",
+    "productName": "Exam Studio",
+    "directories": { "output": "release" },
+    "files": ["dist/**/*", "desktop/**/*", "!node_modules/**/*"],
+    "npmRebuild": false,
+    "win": {
+      "icon": "images/logo-desktop.png",
+      "signExecutable": false,
+      "artifactName": "Exam-Studio-${version}-Windows-${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "images/logo-desktop.png",
+      "category": "public.app-category.education",
+      "artifactName": "Exam-Studio-${version}-macOS-${arch}.${ext}"
+    }
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.8",
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "highlight.js": "^11.11.1",
+    "jsep": "^1.4.0"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^24.0.0",
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.8",
+    "jsdom": "^31.0.1",
+    "tsx": "^4.20.6",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.2"
+  }
+}

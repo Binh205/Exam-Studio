@@ -1,0 +1,1484 @@
+import './style.css';
+import hljs from 'highlight.js/lib/common';
+import rust from 'highlight.js/lib/languages/rust';
+import { createAttempt, instantiate, matches, normalizeQuestionImport, normalizeQuestions, QuestionGenerationError, QuestionImportError, stats, validateBackup } from './engine';
+import { desktop, emptyData, invoke, openStorage, readData, updateData } from './storage';
+import { version as appVersion } from '../package.json';
+import type { AppData, Attempt, ErrorNotice, ExamSettings, Question } from './types';
+import { codeSlots, imageSlots, questionCode, questionImages, renderProse, usedAttachments, type Attachment } from './content';
+import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
+import { average, dashboardResults, dateRange, inRange, previousRange, topicResults, type DateRange, type Result, type ResultMode } from './dashboard';
+
+hljs.registerLanguage('rust', rust);
+const root = document.querySelector<HTMLDivElement>('#app')!;
+let data: AppData = emptyData();
+let view: 'setup' | 'bank' | 'history' | 'dashboard' | 'exam' | 'review' = 'setup';
+let reviewReturn: 'history' | 'dashboard' = 'history';
+let subjectId = '';
+let reviewId = '';
+let reviewIndex = 0;
+let questionFilter = 'all';
+let query = '';
+let difficultyFilter = '*';
+let historyQuery = '';
+let historySubjectId = '';
+let historyMode = 'all';
+let historyRange: DateRange | null = null;
+let dashboardSubjectId = '';
+let dashboardMode: ResultMode = 'exam';
+let dashboardPeriod = '30';
+let dashboardFrom = '';
+let dashboardTo = '';
+let dashboardCustomRange: DateRange | null = null;
+let selectedTopics: string[] | null = null;
+let catalogKind: 'subject' | 'topic' = 'subject';
+let catalogOrder = 'az';
+let topicDraft = new Set<string>();
+let naming: { kind: 'subject' | 'topic'; sourceId: string; subjectId: string; name: string; targetId: string } | null = null;
+let deletingSubject: { id: string; name: string; signature: string } | null = null;
+let bankPage = 0;
+let busy = false;
+let rememberDuration = true;
+let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
+let proseInput: HTMLTextAreaElement | null = null;
+let staged: Question[] | null = null;
+let replacingBank: { targetId: string; signature: string; questions: Question[] } | null = null;
+type QuestionIssue = NonNullable<ErrorNotice['question']> & { reason: string };
+let setupFeedback: { subjectId: string; message: string; issues: QuestionIssue[] } | null = null;
+let importIssue: QuestionImportError | null = null;
+let setupSubjectBeforeJump: string | null = null;
+let lastFocus: HTMLElement | null = null;
+let fontSize = Number(preference('font-size', '18')) || 18;
+let settings: ExamSettings = {
+  count: 20, duration: 45, mode: 'exam', shuffleQuestions: true,
+  shuffleOptions: true, advanced: false, rules: [{ topic: '*', difficulty: '*', count: 10 }],
+};
+const difficultyNames: Record<string, string> = { easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' };
+const dataLocation = desktop ? 'trên máy này' : 'trên trình duyệt này';
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('exam-studio-updates') : null;
+interface NativeSettings {
+  directory: string;
+  directoryEditable: boolean;
+  updaterSupported: boolean;
+  autoCheck: boolean;
+  version: string;
+  lastCheckedAt: number | null;
+  nextCheckAt: number;
+  availableVersion: string | null;
+}
+let nativeSettings: NativeSettings | null = null;
+let availableUpdate: { version: string; notes: string | null } | null = null;
+let automaticUpdateCheck = false;
+let pendingDataDirectory: string | null = null;
+
+function preference(key: string, fallback: string): string {
+  try { return localStorage.getItem(`exam-studio-${key}`) ?? fallback; } catch { return fallback; }
+}
+function setPreference(key: string, value: string) {
+  try { localStorage.setItem(`exam-studio-${key}`, value); } catch { /* Session preferences still work. */ }
+}
+function esc(value: unknown): string {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+function icon(name: string): string {
+  const paths: Record<string, string> = {
+    setup: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+    bank: '<path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v15c-3-1-6-1-9 1-3-2-6-2-9-1zM12 6v15"/>',
+    history: '<path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7M12 7v5l3 2"/>',
+    dashboard: '<path d="M3 3v18h18M6 15l5-5 4 2 5-7"/>',
+    upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+    download: '<path d="M12 3v13m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+    play: '<path d="m9 5 11 7-11 7z"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+    close: '<path d="m6 6 12 12M6 18 18 6"/>',
+    flag: '<path d="M5 21V4c5-4 9 4 14 0v11c-5 4-9-4-14 0"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+    settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+    chevron: '<path d="m9 5 7 7-7 7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
+    trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>',
+    edit: '<path d="m16 3 5 5L9 20H4v-5zM13 6l5 5"/>',
+    sort: '<path d="M4 7h12M4 12h9M4 17h6m9-13v16m-3-3 3 3 3-3"/>',
+  };
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? paths.setup}</svg>`;
+}
+function button(action: string, label: string, kind = 'secondary', attrs = ''): string {
+  return `<button class="button ${kind}" data-action="${action}" ${attrs}>${label}</button>`;
+}
+function selected(value: unknown, current: unknown): string { return value === current ? ' selected' : ''; }
+function checked(value: boolean): string { return value ? ' checked' : ''; }
+function currentSubject() { return data.subjects.find(s => s.id === subjectId); }
+function durationPresets(): string {
+  return `<div class="preset-row" aria-label="Chọn nhanh thời gian">${[15, 30, 45, 60, 120, ...(settings.mode === 'practice' ? [0] : [])].map(minutes => button('preset-duration', minutes ? `${minutes} phút` : 'Không giới hạn', settings.duration === minutes ? 'chip selected' : 'chip', `data-minutes="${minutes}" aria-pressed="${settings.duration === minutes}"`)).join('')}</div>`;
+}
+async function saveDuration() {
+  const value = settings.duration;
+  const mode = settings.mode;
+  const remember = rememberDuration;
+  if (!Number.isInteger(value) || value < 0 || value > 600) return;
+  await commit(draft => {
+    draft.preferences ??= { rememberDuration: true, examDuration: 45, practiceDuration: 45 };
+    draft.preferences.rememberDuration = remember;
+    if (remember) draft.preferences[mode === 'exam' ? 'examDuration' : 'practiceDuration'] = value;
+  });
+}
+function ensureSubject() { if (!currentSubject()) subjectId = data.subjects[0]?.id ?? ''; }
+function date(value: number): string { return new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(value); }
+function duration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+function notify(message: string, error = false) {
+  const item = document.createElement('div');
+  item.className = `toast${error ? ' error' : ''}`;
+  item.textContent = message;
+  document.querySelector('#notifications')!.append(item);
+  setTimeout(() => item.remove(), error ? 8000 : 3500);
+}
+function applyTheme() {
+  const choice = data.preferences?.theme ?? preference('theme', 'light');
+  document.documentElement.dataset.theme = choice === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', document.documentElement.dataset.theme === 'dark' ? '#101f33' : '#f8f6f0');
+  document.documentElement.style.setProperty('--question-size', `${Math.min(24, Math.max(16, fontSize))}px`);
+}
+applyTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+async function commit(change: (draft: AppData) => void) {
+  data = await updateData(change);
+  channel?.postMessage('changed');
+  ensureSubject();
+}
+function activeChange(change: (attempt: Attempt) => void, allowExpired = false) {
+  const id = data.active?.id;
+  return commit(draft => {
+    if (!draft.active || draft.active.id !== id) throw new Error('Bài làm đã thay đổi ở tab khác. Hãy tải lại dữ liệu.');
+    if (!allowExpired && draft.active.deadline && Date.now() >= draft.active.deadline) throw new Error('Đã hết thời gian làm bài.');
+    change(draft.active);
+  });
+}
+channel?.addEventListener('message', async () => {
+  if (busy || document.querySelector('dialog[open]')) return;
+  data = await readData();
+  ensureSubject();
+  if (view === 'exam' && !data.active) view = 'history';
+  render();
+});
+
+function render() {
+  const paletteOpen = matchMedia('(min-width: 761px)').matches || !!root.querySelector('details.palette-details[open]');
+  const focus = document.activeElement as HTMLInputElement | null;
+  const focusId = focus?.id;
+  const start = focus?.selectionStart;
+  const end = focus?.selectionEnd ?? null;
+  const inExam = view === 'exam' || view === 'review';
+  root.innerHTML = `
+    <a class="skip-link" href="#main">Đến nội dung</a>
+    <header class="app-header"><div class="header-inner">
+      <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Tạo đề">
+        ${desktop ? `<img class="logo-desktop" src="${import.meta.env.BASE_URL}logo-desktop.png" alt=""><span>Exam Studio</span>` : `
+        <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
+        <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">`}
+      </a>
+      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${(['setup', 'bank', 'history', 'dashboard'] as const).map(v => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${{ setup: 'Tạo đề', bank: 'Ngân hàng', history: 'Lịch sử', dashboard: 'Dashboard' }[v]}</span></button>`).join('')}</nav>`}
+      <div class="header-actions">${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
+    </div></header>
+    <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : examView(view === 'review')}</main>
+    ${inExam ? '' : `<footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
+  if (focusId) {
+    const next = document.getElementById(focusId) as HTMLInputElement | null;
+    next?.focus({ preventScroll: true });
+    if (typeof start === 'number' && ['text', 'search'].includes(next?.type ?? '')) next?.setSelectionRange(start, end);
+  }
+  root.querySelector('details.palette-details')?.toggleAttribute('open', paletteOpen);
+  updateClock();
+}
+
+function pageHeading(title: string, subtitle: string, actions = ''): string {
+  return `<div class="page-heading"><div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
+}
+function emptyState(title: string, text: string, actions: string, symbol = 'bank'): string {
+  return `<section class="empty-state"><div class="empty-icon">${icon(symbol)}</div><h2>${title}</h2><p>${text}</p><div class="empty-actions">${actions}</div></section>`;
+}
+function setupErrors(): string {
+  if (setupFeedback?.subjectId !== subjectId) return '';
+  return `<section class="panel setup-errors" aria-labelledby="setup-error-title"><h2 id="setup-error-title" tabindex="-1">${esc(setupFeedback.message)}</h2>${setupFeedback.issues.map((issue, index) => `<article class="issue-row"><button class="issue-title" data-action="quick-issue" data-index="${index}">${issueTitle(issue)}</button><p>${esc(issue.reason)}</p>${issueActions(index, 'data-index')}</article>`).join('')}</section>`;
+}
+
+function issueTitle(issue: QuestionIssue): string {
+  return `<strong>${esc(issue.subjectName)} › ${esc(issue.topic)} · ID ${esc(issue.questionId)}</strong><span>${esc(issue.excerpt)}</span>`;
+}
+
+function issueActions(id: string | number, attribute: 'data-index' | 'data-id'): string {
+  const attrs = `${attribute}="${esc(id)}"`;
+  return `<div class="issue-actions">${button('quick-issue', 'Xem nhanh', 'text', attrs)}${button('open-issue', 'Đến câu trong ngân hàng', 'text', attrs)}${button('edit-issue', 'Sửa câu', 'text', attrs)}</div>`;
+}
+
+function findIssueQuestion(issue: QuestionIssue) {
+  for (const subject of data.subjects) {
+    const question = issue.storageKey ? subject.questions.find(q => q.storageKey === issue.storageKey)
+      : subject.id === issue.subjectId ? subject.questions.find(q => q.id === issue.questionId) : undefined;
+    if (question) return { subject, question };
+  }
+  return null;
+}
+
+function showIssue(issue: QuestionIssue, fromNotice = false) {
+  const target = findIssueQuestion(issue);
+  let question = target?.question;
+  if (question?.dynamic) {
+    try { question = instantiate(question); } catch { /* Show the source template when generation fails. */ }
+  }
+  showDialog('Xem nhanh câu hỏi', `<div class="issue-title">${issueTitle(issue)}</div><p class="inline-error">${esc(issue.reason)}</p>${question ? `${questionBody(question, false)}${answerPreview(question)}${question.dynamic && !question.generatedVars ? `<h3>Biến câu động</h3><pre>${esc(question.dynamic.vars.join('\n'))}</pre>` : ''}` : '<p>Câu nguồn không còn trong Ngân hàng.</p>'}`, fromNotice ? button('notifications', 'Quay lại thông báo') : button('close-dialog', 'Đóng'), true);
+}
+
+function openIssueQuestion(issue: QuestionIssue, edit: boolean, fromNotice = false) {
+  const target = findIssueQuestion(issue);
+  if (!target) { showIssue(issue, fromNotice); return; }
+  if (view === 'setup' && subjectId !== target.subject.id) setupSubjectBeforeJump = subjectId;
+  closeDialog(false);
+  subjectId = target.subject.id;
+  view = 'bank';
+  resetFilters();
+  bankPage = Math.floor(target.subject.questions.indexOf(target.question) / 20);
+  render();
+  const card = document.getElementById(`bank-question-${target.question.id}`);
+  card?.classList.add('bank-card-target');
+  card?.focus({ preventScroll: true });
+  card?.scrollIntoView({ block: 'center' });
+  if (edit) questionEditor(target.question.id);
+}
+
+function goToSetup() {
+  if (setupSubjectBeforeJump && data.subjects.some(subject => subject.id === setupSubjectBeforeJump)) subjectId = setupSubjectBeforeJump;
+  setupSubjectBeforeJump = null;
+  view = 'setup';
+  render();
+}
+
+function notificationBell(): string {
+  const count = data.notifications?.filter(notice => !notice.seen).length ?? 0;
+  return button('notifications', `${icon('bell')}${count ? `<span class="notification-count">${count}</span>` : ''}`, 'icon-button notification-bell', `aria-label="Thông báo${count ? `, ${count} chưa xem` : ''}" title="Thông báo"`);
+}
+
+function refreshNotificationBell() {
+  root.querySelector('[data-action="notifications"]')?.insertAdjacentHTML('afterend', notificationBell());
+  root.querySelector('[data-action="notifications"]')?.remove();
+}
+
+function notificationDialog() {
+  const notices = [...(data.notifications ?? [])].sort((left, right) => right.time - left.time);
+  const content = notices.map(notice => {
+    const attrs = `data-id="${esc(notice.id)}"`;
+    return `<article class="issue-row"><div class="notification-meta"><strong>${esc(notice.operation)}</strong><span>${date(notice.time)} · ${notice.seen ? 'Đã xem' : 'Chưa xem'}${notice.count > 1 ? ` · ${notice.count} lần` : ''}</span></div>
+      ${notice.question ? `<button class="issue-title" data-action="quick-issue" ${attrs}>${issueTitle({ ...notice.question, reason: notice.reason })}</button>` : ''}
+      <p>${esc(notice.reason)}</p>${notice.question ? issueActions(notice.id, 'data-id') : ''}
+      <div class="issue-actions">${notice.seen ? '' : button('seen-notice', 'Đánh dấu đã xem', 'text', attrs)}${button('copy-notice', 'Sao chép chi tiết', 'text', attrs)}${button('delete-notice', 'Xóa', 'text danger', attrs)}</div></article>`;
+  }).join('');
+  showDialog('Thông báo', `${content || '<p>Chưa có thông báo.</p>'}<div id="modal-error" role="alert"></div>`,
+    `${button('seen-all-notices', 'Đánh dấu tất cả đã xem', 'text', notices.some(n => !n.seen) ? '' : 'disabled')}${button('clear-notices', 'Xóa tất cả', 'text danger', notices.length ? '' : 'disabled')}${button('close-dialog', 'Đóng', 'primary')}`, true);
+}
+
+async function logIssues(operation: string, entries: { reason: string; question?: ErrorNotice['question'] }[]) {
+  try {
+    const time = Date.now();
+    const notices = entries.map(entry => ({ ...entry, operation, time, id: crypto.randomUUID(), count: 1, seen: false }));
+    await commit(draft => {
+      const journal = draft.notifications ??= [];
+      for (const notice of notices) {
+        const current = journal.find(row => row.operation === operation && row.reason === notice.reason &&
+          (notice.question?.storageKey
+            ? row.question?.storageKey === notice.question.storageKey
+            : row.question?.subjectId === notice.question?.subjectId && row.question?.questionId === notice.question?.questionId));
+        if (current) Object.assign(current, { count: current.count + 1, time, seen: false, question: notice.question });
+        else journal.push(notice);
+      }
+    });
+    refreshNotificationBell();
+  } catch { notify('Chưa lưu được lỗi vào nhật ký.', true); }
+}
+
+function setupView(): string {
+  const subject = currentSubject();
+  if (!subject) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.') + emptyState('Chưa có môn học', 'Mở Ngân hàng để tạo môn và nạp câu hỏi.', button('go-bank', 'Mở Ngân hàng', 'primary'));
+  if (!subject.questions.length) return pageHeading('Tạo đề', 'Chọn môn học để tạo đề.', button('choose-subject', 'Chọn môn học')) + emptyState(esc(subject.name) + ' chưa có câu hỏi', 'Nạp câu hỏi cho môn này trong Ngân hàng.', button('go-bank', 'Mở Ngân hàng', 'primary'));
+  const total = settings.advanced ? settings.rules.reduce((n, r) => n + r.count, 0) : settings.count;
+  const topics = topicsOf(subject).map(topic => topic.name);
+  return `${pageHeading('Tạo đề', 'Chọn nội dung và thiết lập một lượt làm bài.')}
+    ${data.active ? `<div class="resume-banner"><div>${icon('clock')}<div><strong>Bạn có một bài đang làm</strong><span>${esc(data.active.subject)} · Đã trả lời ${stats(data.active).answered}/${data.active.questions.length} câu</span></div></div>${button('resume', 'Tiếp tục bài', 'primary')}</div>` : ''}
+    <div class="setup-layout"><div class="stack">
+      <section class="panel"><div class="section-heading"><h2>Chọn môn học</h2><div>${button('choose-subject', 'Tìm và chọn môn', 'text')}<span class="meta">${data.subjects.length} môn</span></div></div>
+      <div class="subject-grid">${[subject, ...data.subjects.filter(s => s.id !== subject.id)].slice(0, 4).map(s => `<button class="subject-card ${s.id === subjectId ? 'chosen' : ''}" data-action="subject" data-id="${esc(s.id)}" aria-pressed="${s.id === subjectId}"><span class="subject-icon">${icon('bank')}</span><strong>${esc(s.name)}</strong><span>${s.questions.length} câu hỏi · ${new Set(s.questions.map(q => q.topic)).size} chủ đề</span><span class="subject-check">${s.id === subjectId ? icon('check') : ''}</span></button>`).join('')}</div></section>
+      <section class="panel"><div class="section-heading"><h2>Nội dung đề</h2><span class="tag">${subject.questions.length} câu có sẵn</span></div>
+        <div class="segmented" aria-label="Cách chọn câu hỏi"><button data-action="allocation" data-value="simple" class="${!settings.advanced ? 'active' : ''}" aria-pressed="${!settings.advanced}">Chọn nhanh</button><button data-action="allocation" data-value="advanced" class="${settings.advanced ? 'active' : ''}" aria-pressed="${settings.advanced}">Phân bố theo chủ đề</button></div>
+        ${settings.advanced ? `<div class="rules">${settings.rules.map((rule, index) => `<div class="rule"><label>Chủ đề<select data-setting="rule-topic" data-index="${index}"><option value="*">Tất cả chủ đề</option>${topics.map(t => `<option value="${esc(t)}"${selected(t, rule.topic)}>${esc(t)}</option>`).join('')}</select></label><label>Độ khó<select data-setting="rule-difficulty" data-index="${index}"><option value="*">Tất cả</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, rule.difficulty)}>${v}</option>`).join('')}</select></label><label>Số câu<input type="number" min="0" max="${subject.questions.length}" value="${rule.count}" data-setting="rule-count" data-index="${index}"></label>${button('remove-rule', icon('close'), 'icon-button', `data-index="${index}" aria-label="Xóa nhóm ${index + 1}" ${settings.rules.length === 1 ? 'disabled' : ''}`)}<span class="rule-hint">${subject.questions.filter(q => matches(q, rule)).length} câu phù hợp</span></div>`).join('')}</div>${button('add-rule', `${icon('plus')} Thêm nhóm câu hỏi`, 'text')}` : `<label class="count-label">Số câu hỏi<input id="question-count" type="number" min="1" max="${subject.questions.length}" value="${settings.count}" data-setting="count"></label><div class="preset-row">${[10, 20, 40].filter(n => n <= subject.questions.length).map(n => button('preset-count', `${n} câu`, settings.count === n ? 'chip selected' : 'chip', `data-count="${n}"`)).join('')}${button('preset-count', 'Tất cả', settings.count === subject.questions.length ? 'chip selected' : 'chip', `data-count="${subject.questions.length}"`)}</div>`}
+        <p class="hint section-note">Mỗi câu xuất hiện một lần trong đề. Câu hỏi động được sinh số liệu khi bắt đầu.</p>
+      </section>
+    </div><aside class="panel setup-summary"><h2>Thiết lập lượt làm</h2><div class="mode-picker"><label class="mode-option ${settings.mode === 'exam' ? 'chosen' : ''}"><input type="radio" name="exam-mode" value="exam" data-setting="mode"${checked(settings.mode === 'exam')}><span><strong>Thi thử</strong><small>Xem kết quả sau khi nộp bài</small></span></label><label class="mode-option ${settings.mode === 'practice' ? 'chosen' : ''}"><input type="radio" name="exam-mode" value="practice" data-setting="mode"${checked(settings.mode === 'practice')}><span><strong>Luyện tập</strong><small>Xem giải thích sau khi trả lời</small></span></label></div>
+    <label>Thời gian làm bài <span class="meta">(phút)</span><input id="duration" type="number" min="0" max="600" value="${settings.duration}" data-setting="duration"><span class="hint">Nhập số phút hoặc chọn mốc bên dưới. Giá trị 0 là không giới hạn.</span></label>${durationPresets()}
+    <label class="switch-row"><span>Trộn thứ tự câu hỏi</span><input type="checkbox" role="switch" data-setting="shuffleQuestions"${checked(settings.shuffleQuestions)}></label>
+    <label class="switch-row"><span>Trộn thứ tự đáp án</span><input type="checkbox" role="switch" data-setting="shuffleOptions"${checked(settings.shuffleOptions)}></label>
+    <div class="exam-summary"><span>Tổng số câu</span><strong>${total}<small> câu</small></strong></div>${button('start', `${icon('play')} Bắt đầu làm bài`, 'primary full', data.active ? 'disabled title="Hãy hoàn thành bài đang làm trước"' : '')}<span class="hint center">Bài làm được tự động lưu.</span></aside></div>${setupErrors()}`;
+}
+
+function subjectSelect(_id: string): string {
+  return button('choose-subject', `${icon('bank')} ${esc(currentSubject()?.name ?? 'Chọn môn học')}`, 'secondary');
+}
+function bankView(): string {
+  const subject = currentSubject();
+  if (!subject) return pageHeading('Ngân hàng câu hỏi', 'Quản lý môn học và tài liệu của bạn.', button('choose-subject', 'Môn học', 'primary')) + emptyState('Ngân hàng đang trống', 'Tạo môn học hoặc nạp ngân hàng câu hỏi JSON.', button('choose-subject', 'Tạo môn học', 'primary') + button('import', `${icon('upload')} Nạp JSON`));
+  const topics = topicsOf(subject).map(topic => topic.name);
+  const filtered = subject.questions.filter(q => (selectedTopics === null || selectedTopics.includes(q.topic)) && (difficultyFilter === '*' || q.difficulty === difficultyFilter) && `${q.id} ${q.question} ${q.code} ${q.topic} ${q.explanation}`.toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
+  bankPage = Math.max(0, Math.min(bankPage, Math.ceil(filtered.length / 20) - 1));
+    return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('export-subject', `${icon('download')} Xuất JSON`) + button('import', `${icon('upload')} Nạp JSON`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
+    <section class="panel bank-toolbar"><div class="toolbar-main">${subjectSelect('bank-subject')}<label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label></div><div class="toolbar-filters">${button('choose-topics', `Chủ đề · ${selectedTopics === null ? 'Tất cả' : selectedTopics.length + ' đã chọn'}`, 'secondary')}<select id="difficulty-filter" aria-label="Lọc độ khó"><option value="*">Tất cả độ khó</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, difficultyFilter)}>${v}</option>`).join('')}</select><span class="meta">${filtered.length} / ${subject.questions.length} câu</span></div></section>
+    <div class="bank-list">${filtered.length ? filtered.slice(bankPage * 20, (bankPage + 1) * 20).map((q, i) => bankCard(q, bankPage * 20 + i + 1)).join('') : emptyState('Chưa tìm thấy câu phù hợp', 'Thử từ khóa khác hoặc xóa bộ lọc.', button('reset-filters', 'Xóa bộ lọc'))}</div>
+    ${filtered.length > 20 ? `<div class="pagination">${button('bank-prev', 'Trang trước', 'secondary', bankPage === 0 ? 'disabled' : '')}<span>Trang ${bankPage + 1} / ${Math.ceil(filtered.length / 20)}</span>${button('bank-next', 'Trang sau', 'secondary', (bankPage + 1) * 20 >= filtered.length ? 'disabled' : '')}</div>` : ''}`;
+}
+const previews = new Map<string, Question>();
+function displayQuestion(q: Question): Question {
+  if (!q.dynamic) return q;
+  const key = `${subjectId}/${q.id}`;
+  if (!previews.has(key)) previews.set(key, instantiate(q));
+  return previews.get(key)!;
+}
+function bankCard(template: Question, number: number): string {
+  const opening = `<article class="panel bank-card" id="bank-question-${esc(template.id)}" tabindex="-1">`;
+  try {
+    const q = displayQuestion(template);
+    return `${opening}<div class="question-meta"><span class="meta">Câu ${number}</span>${questionTags(q)}${button('edit-question', 'Sửa câu hỏi', 'text', `data-id="${esc(template.id)}"`)}${button('delete-question', icon('trash'), 'icon-button danger', `data-id="${esc(template.id)}" aria-label="Xóa câu hỏi ${esc(template.id)}"`)}</div>${questionBody(q)}<details><summary>Đáp án và giải thích</summary>${answerPreview(q)}</details>${q.dynamic ? `<div class="dynamic-note"><span class="hint">Câu động · Đang hiển thị mẫu số liệu</span>${button('preview-dynamic', 'Sinh lại mẫu', 'text', `data-id="${esc(q.id)}"`)}</div>` : ''}</article>`;
+  } catch (error) { return `${opening}<div class="question-meta"><span class="meta">Câu ${number} · ID ${esc(template.id)}</span>${questionTags(template)}${button('edit-question', 'Sửa câu hỏi', 'text', `data-id="${esc(template.id)}"`)}${button('delete-question', icon('trash'), 'icon-button danger', `data-id="${esc(template.id)}" aria-label="Xóa câu hỏi ${esc(template.id)}"`)}</div>${questionBody(template)}<p class="inline-error">${esc((error as Error).message)}</p></article>`; }
+}
+function answerPreview(q: Question): string {
+  return `<div class="preview-options">${q.options.map((o, index) => `<div class="preview-option ${index === q.answer ? 'correct' : ''}"><b>${String.fromCharCode(65 + index)}</b><span class="prose">${questionProse(q, o)}</span>${index === q.answer ? icon('check') : ''}</div>`).join('')}</div><div class="explanation"><strong>Giải thích</strong><div class="prose">${questionProse(q, q.explanation)}</div></div>`;
+}
+function questionTags(q: Question): string {
+  return `<span class="tag">${esc(q.topic)}</span><span class="tag difficulty-${q.difficulty}">${difficultyNames[q.difficulty]}</span>${q.dynamic || q.generatedVars ? '<span class="tag">Câu động</span>' : ''}`;
+}
+function attachmentMarkup(q: Question, slot: Attachment, controls: boolean): string | undefined {
+  if (slot === 'code1' || slot === 'code2') {
+    const code = questionCode(q)[slot];
+    if (!code) return;
+    const text = code.length < 20000 ? hljs.highlightAuto(code).value : esc(code);
+    if (!controls) return `<span class="embedded-code"><code>${text}</code></span>`;
+    return `<span class="code-block"><span class="code-header"><span>Code ${slot.slice(-1)}</span>${button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"')}</span><code class="code-source">${text}</code></span>`;
+  }
+  const image = questionImages(q)[slot];
+  if (!image) return;
+  const tag = `<img src="${esc(image.src)}" alt="${esc(image.caption || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
+  const picture = controls ? `<button type="button" class="image-button" data-action="image" data-src="${esc(image.src)}" data-caption="${esc(image.caption)}" aria-label="Phóng to ảnh câu hỏi">${tag}</button>` : tag;
+  return `<span class="embedded-image">${picture}${image.caption ? `<span class="image-caption">${esc(image.caption)}</span>` : ''}</span>`;
+}
+
+function questionProse(q: Question, text: string, controls = false): string {
+  return q.contentVersion ? renderProse(text, slot => attachmentMarkup(q, slot, controls)) : esc(text);
+}
+
+function questionBody(q: Question, controls = true): string {
+  const used = usedAttachments(q);
+  const extra = [...codeSlots, ...imageSlots].filter(slot => !used.has(slot)).map(slot => attachmentMarkup(q, slot, controls) ?? '').join('');
+  return `<div class="question-text">${questionProse(q, q.question, controls)}</div>${extra}`;
+}
+
+const shortDate = (time: number) => new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short' }).format(time);
+const scoreText = (score: number) => score.toLocaleString('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const modeName = (mode: Attempt['mode']) => mode === 'exam' ? 'Thi thử' : 'Luyện tập';
+const scoreChange = (delta: number) => `${delta >= .05 ? '+' : ''}${scoreText(Math.abs(delta) < .05 ? 0 : delta)} điểm`;
+
+function dashboardRange(): DateRange | null {
+  return dashboardPeriod === 'custom' ? dashboardCustomRange : dateRange(dashboardPeriod, '', '');
+}
+
+function scoreChart(results: Result[], subjectNames: Map<string, string>): string {
+  const width = Math.max(440, results.length * 26 + 64);
+  const height = 200;
+  const span = results.at(-1)!.time - results[0].time;
+  const spread = width - 64 - (results.length - 1) * 26;
+  const series = new Map<string, { label: string; index: number; points: string[] }>();
+  const y = (score: number) => 184 - score * 16.8;
+  const points = results.map((row, index) => {
+    const { attempt, time, correct, score } = row;
+    const x = results.length === 1 ? width / 2 : 32 + index * 26 + (span ? (time - results[0].time) / span * spread : index / (results.length - 1) * spread);
+    const subject = subjectNames.get(attempt.subjectId) ?? attempt.subject;
+    const key = JSON.stringify([attempt.subjectId, attempt.mode]);
+    const group = series.get(key) ?? { label: `${subject} · ${modeName(attempt.mode)}`, index: series.size, points: [] };
+    group.points.push(`${x},${y(score)}`);
+    series.set(key, group);
+    const label = `${group.label} · ${date(time)} · ${scoreText(score)}/10 · ${correct}/${attempt.questions.length} đúng · ${duration(time - attempt.startedAt)}`;
+    return `<button type="button" class="dashboard-point series-${group.index % 6}" style="left:${x / width * 100}%;top:${y(score)}px" data-action="review" data-id="${esc(attempt.id)}" aria-label="${esc('Xem bài: ' + label)}" title="${esc(label)}"></button>`;
+  });
+  return `<div class="dashboard-chart-scroll"><div class="dashboard-chart" style="min-width:${width}px">
+    <svg width="100%" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+      ${[0, 2, 4, 6, 8, 10].map(tick => `<line x1="32" x2="${width - 26}" y1="${y(tick)}" y2="${y(tick)}"/><text x="20" y="${y(tick) + 4}" text-anchor="end">${tick}</text>`).join('')}
+      ${[...series.values()].map(group => `<polyline class="series-${group.index % 6}" points="${group.points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join('')}
+    </svg>${points.join('')}
+    <div class="dashboard-dates"><span>${shortDate(results[0].time)}</span>${span ? `<span>${shortDate(results.at(-1)!.time)}</span>` : ''}</div>
+  </div></div><ul class="dashboard-legend">${[...series.values()].map(group => `<li><i class="series-${group.index % 6}"></i>${esc(group.label)}</li>`).join('')}</ul>`;
+}
+
+function dashboardView(): string {
+  const subjects = historySubjects().sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  const subjectNames = new Map(subjects.map(item => [item.id, item.name]));
+  if (!subjectNames.has(dashboardSubjectId)) dashboardSubjectId = '';
+  const range = dashboardRange();
+  const awaitingDates = dashboardPeriod === 'custom' && !range;
+  const results = awaitingDates ? [] : dashboardResults(data.history, dashboardSubjectId, dashboardMode, range);
+  const mean = average(results);
+  const latest = results.at(-1);
+  const lastMatching = latest && results.slice(0, -1).reverse().find(row =>
+    row.attempt.subjectId === latest.attempt.subjectId && row.attempt.mode === latest.attempt.mode);
+  const comparison = range && mean !== null ? previousRange(range) : null;
+  const previousMean = comparison
+    ? average(dashboardResults(data.history, dashboardSubjectId, dashboardMode, comparison)) : null;
+  const topics = topicResults(results);
+  return `${pageHeading('Dashboard', 'Theo dõi điểm và xem chủ đề cần ôn.', button('dashboard-history', 'Xem lịch sử', 'secondary', awaitingDates ? 'disabled' : ''))}
+    <section class="panel dashboard-filters" aria-label="Bộ lọc Dashboard">
+      <label>Môn học<select id="dashboard-subject"><option value="">Tất cả môn học</option>${subjects.map(item => `<option value="${esc(item.id)}"${selected(item.id, dashboardSubjectId)}>${esc(item.name)}</option>`).join('')}</select></label>
+      <label>Chế độ<select id="dashboard-mode">${(['all', 'exam', 'practice'] as const).map(mode => `<option value="${mode}"${selected(mode, dashboardMode)}>${mode === 'all' ? 'Tất cả chế độ' : modeName(mode)}</option>`).join('')}</select></label>
+      <label>Khoảng thời gian<select id="dashboard-period">${[['7', '7 ngày'], ['30', '30 ngày'], ['90', '90 ngày'], ['all', 'Toàn bộ'], ['custom', 'Tùy chọn']].map(([value, label]) => `<option value="${value}"${selected(value, dashboardPeriod)}>${label}</option>`).join('')}</select></label>
+      ${dashboardPeriod === 'custom' ? `<label>Từ ngày<input id="dashboard-from" type="date" value="${esc(dashboardFrom)}"></label><label>Đến ngày<input id="dashboard-to" type="date" value="${esc(dashboardTo)}"></label>${button('dashboard-dates', 'Áp dụng')}<p id="dashboard-date-error" class="inline-error" role="alert"></p>` : ''}
+    </section>
+    ${!latest || mean === null
+      ? emptyState(awaitingDates ? 'Chọn khoảng thời gian' : 'Chưa có kết quả phù hợp', awaitingDates ? 'Chọn ngày bắt đầu và ngày kết thúc rồi bấm Áp dụng.' : data.history.length ? 'Thử đổi môn, chế độ hoặc khoảng thời gian.' : 'Điểm sẽ xuất hiện sau khi bạn nộp bài.', data.history.length || awaitingDates ? '' : button('go-setup', 'Tạo đề', 'primary'), 'dashboard')
+      : `<dl class="dashboard-metrics">
+        <div class="panel"><dt>Lượt làm</dt><dd>${results.length}</dd></div>
+        <div class="panel"><dt>Điểm trung bình</dt><dd>${scoreText(mean)}</dd><small>${comparison ? previousMean === null ? 'Kỳ trước chưa có dữ liệu' : `${scoreChange(mean - previousMean)} so với ${shortDate(comparison.start)} – ${shortDate(comparison.end - 1)}` : 'Thang điểm 10'}</small></div>
+        <div class="panel"><dt>Điểm cao nhất</dt><dd>${scoreText(results.reduce((best, row) => Math.max(best, row.score), 0))}</dd></div>
+        <div class="panel"><dt>Điểm gần nhất</dt><dd>${scoreText(latest.score)}</dd><small>${lastMatching ? `${scoreChange(latest.score - lastMatching.score)} so với lượt trước cùng môn và chế độ` : 'Chưa đủ lượt để so sánh'}</small></div>
+      </dl>
+      <section class="panel dashboard-section"><h2>Tiến độ điểm</h2>${scoreChart(results, subjectNames)}</section>
+      <section class="panel dashboard-section"><h2>Kết quả theo chủ đề</h2><p class="meta">Tỷ lệ đúng thấp được xếp trước. Tổng số câu gồm cả câu bỏ trống.</p>
+        <ul class="dashboard-topics">${topics.map(topic => `<li><div><strong>${esc(topic.name)}</strong>${!dashboardSubjectId ? `<small>${esc(subjectNames.get(topic.subjectId))}</small>` : ''}</div><progress max="${topic.total}" value="${topic.correct}" aria-label="Tỷ lệ đúng của ${esc(topic.name)}"></progress><span>${Math.round(topic.correct / topic.total * 100)}% · ${topic.correct}/${topic.total} câu · ${topic.attempts} lượt</span></li>`).join('')}</ul>
+      </section>
+      <section class="panel dashboard-section"><h2>Lượt làm gần đây</h2><ul class="dashboard-recent">${results.slice(-5).reverse().map(({ attempt, score, time }) => `<li><div><strong>${esc(subjectNames.get(attempt.subjectId) ?? attempt.subject)}</strong><small>${modeName(attempt.mode)} · ${date(time)}</small></div><span>${scoreText(score)}/10</span>${button('review', 'Xem bài', 'secondary', `data-id="${esc(attempt.id)}"`)}</li>`).join('')}</ul></section>`}
+  `;
+}
+
+function historyView(): string {
+  const list = data.history.filter(a => (!historySubjectId || a.subjectId === historySubjectId) && (historyMode === 'all' || a.mode === historyMode) && inRange(a.submittedAt!, historyRange) && a.subject.toLocaleLowerCase('vi').includes(historyQuery.toLocaleLowerCase('vi'))).sort((a, b) => b.submittedAt! - a.submittedAt!);
+  return `${pageHeading('Lịch sử làm bài', 'Mở lại đề, đáp án đã chọn và giải thích của từng lượt làm.', data.history.length ? button('clear-history', 'Xóa lịch sử', 'text danger') : '')}
+    ${historyRange ? `<div class="history-toolbar"><span class="meta">${shortDate(historyRange.start)} – ${shortDate(historyRange.end - 1)}</span>${button('clear-history-range', 'Bỏ lọc theo ngày', 'chip')}</div>` : ''}
+    ${data.history.length ? `<div class="history-toolbar">${button('choose-subject', esc(historySubjectId ? historySubjects().find(s => s.id === historySubjectId)?.name ?? 'Môn đã lưu' : 'Tất cả môn học'), 'secondary')}<select id="history-mode" aria-label="Lọc chế độ"><option value="all"${selected(historyMode, 'all')}>Tất cả chế độ</option><option value="exam"${selected(historyMode, 'exam')}>Thi thử</option><option value="practice"${selected(historyMode, 'practice')}>Luyện tập</option></select><label class="search-field">${icon('search')}<input type="search" id="history-search" placeholder="Tìm theo môn học…" value="${esc(historyQuery)}" aria-label="Tìm lịch sử theo môn"></label><span class="meta">${data.history.length} lượt làm</span></div><div class="history-list">${list.map(a => { const s = stats(a); return `<article class="panel history-card"><div class="history-symbol">${icon('setup')}</div><div class="history-info"><h2>${esc(a.subject)}</h2><p>${date(a.submittedAt!)} <span>· ${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></p><div class="history-meta"><span>${a.questions.length} câu</span><span>${s.correct} đúng</span><span>${duration(a.submittedAt! - a.startedAt)}</span></div></div><div class="score-small"><strong>${s.score.toFixed(1)}</strong><span>/ 10</span></div><div class="history-actions">${button('review', 'Xem bài', 'secondary', `data-id="${esc(a.id)}"`)}${button('delete-attempt', icon('close'), 'icon-button danger', `data-id="${esc(a.id)}" aria-label="Xóa lượt làm ${esc(a.subject)} ngày ${date(a.submittedAt!)}"`)}</div></article>`; }).join('') || emptyState('Chưa tìm thấy lượt làm', 'Thử tìm bằng tên môn học khác.', '')}</div>` : emptyState('Chưa có bài làm nào', 'Kết quả và đề đã làm sẽ xuất hiện tại đây sau khi bạn nộp bài.', button('go-setup', 'Tạo đề đầu tiên', 'primary'), 'history')}`;
+}
+
+function reviewBackLabel(): string {
+  return reviewReturn === 'dashboard' ? 'Về Dashboard' : 'Về lịch sử';
+}
+
+function examView(review: boolean): string {
+  const a = review ? data.history.find(a => a.id === reviewId) : data.active;
+  if (!a) return emptyState('Không có bài đang mở', 'Chọn một đề hoặc mở lại bài từ lịch sử.', button('go-setup', 'Về tạo đề'));
+  const index = review ? reviewIndex : a.current;
+  const q = a.questions[index];
+  const s = stats(a);
+  const answered = a.answers[index] !== null;
+  const feedback = review || (a.mode === 'practice' && answered);
+  const correct = a.answers[index] === q.answer;
+  const visible = a.questions.map((_, i) => i).filter(i => questionFilter === 'all' || (questionFilter === 'blank' && a.answers[i] === null) || (questionFilter === 'flagged' && a.flags[i]) || (questionFilter === 'wrong' && a.answers[i] !== null && a.answers[i] !== a.questions[i].answer));
+  return `<div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<span class="meta">${date(a.submittedAt!)}</span>` : `<div class="timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>`}</div>
+    ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div></section>` : ''}
+    <div class="exam-layout"><section class="panel question-panel"><div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
+    ${questionBody({ ...q, dynamic: undefined })}
+    <div class="answer-list" role="group" aria-label="Các đáp án">${q.options.map((option, i) => {
+      const chosen = a.answers[index] === i;
+      const state = feedback ? i === q.answer ? 'correct' : chosen ? 'incorrect' : '' : chosen ? 'chosen' : '';
+      return `<button id="answer-${i}" class="answer ${state}" data-action="answer" data-index="${i}" aria-pressed="${chosen}" ${review || (a.mode === 'practice' && answered) ? 'disabled' : ''}><span class="answer-letter">${String.fromCharCode(65 + i)}</span><span class="answer-text prose">${questionProse(q, option)}</span>${feedback && i === q.answer ? `<span class="answer-state">${icon('check')}<span>Đúng</span></span>` : feedback && chosen ? `<span class="answer-state">${icon('close')}<span>Đã chọn</span></span>` : chosen ? `<span class="answer-state">${icon('check')}</span>` : ''}</button>`;
+    }).join('')}</div>
+    ${feedback ? `<div class="explanation ${correct ? 'success' : 'neutral'}"><strong>${correct ? 'Bạn đã trả lời đúng' : answered ? 'Đáp án đúng là ' + String.fromCharCode(65 + q.answer) : 'Bạn đã bỏ trống câu này'}</strong><div class="prose">${questionProse(q, q.explanation, true)}</div></div>` : ''}
+    <div class="question-footer">${button('previous', 'Câu trước', 'secondary', index === 0 ? 'disabled' : '')}<span class="hint keyboard-hint">Phím 1–9 chọn đáp án · ← → chuyển câu</span>${button('next', 'Câu tiếp', 'primary', index === a.questions.length - 1 ? 'disabled' : '')}</div>${!review ? `<div class="mobile-submit">${button('submit', 'Nộp bài', 'secondary full')}<p class="save-status">${icon('check')} Đã lưu · ${s.answered}/${a.questions.length} câu đã trả lời</p></div>` : ''}</section>
+    <aside class="panel palette-panel"><details class="palette-details"><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content"><div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${visible.map(i => `<button data-action="jump" data-index="${i}" class="palette-item ${a.answers[i] !== null ? 'answered' : ''} ${review || a.mode === 'practice' ? a.answers[i] === null ? 'blank' : a.answers[i] === a.questions[i].answer ? 'correct' : 'incorrect' : ''} ${i === index ? 'current' : ''}" aria-label="Câu ${i + 1}${a.answers[i] !== null ? (review || a.mode === 'practice' ? (a.answers[i] === a.questions[i].answer ? ', trả lời đúng' : ', trả lời sai') : ', đã trả lời') : ', chưa trả lời'}${a.flags[i] ? ', đã đánh dấu' : ''}" ${i === index ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}</button>`).join('') || '<p class="hint">Không có câu trong bộ lọc này.</p>'}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
+    ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('go-setup', 'Về trang chủ', 'primary full')}${button(reviewReturn === 'dashboard' ? 'leave-exam' : 'go-history', reviewBackLabel(), 'secondary full')}</div>`}</div></details></aside></div>`;
+}
+
+function showDialog(title: string, body: string, footer = '', wide = false) {
+  closeDialog(false);
+  lastFocus = document.activeElement as HTMLElement;
+  const dialog = document.createElement('dialog');
+  dialog.className = wide ? 'modal wide' : 'modal';
+  dialog.setAttribute('aria-labelledby', 'dialog-title');
+  dialog.innerHTML = `<div class="modal-heading"><h2 id="dialog-title">${title}</h2>${button('close-dialog', icon('close'), 'icon-button', 'aria-label="Đóng hộp thoại"')}</div><div class="modal-body">${body}</div>${footer ? `<div class="modal-footer">${footer}</div>` : ''}`;
+  dialog.addEventListener('click', event => { if (event.target === dialog) closeDialog(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) closeDialog(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+function closeDialog(restoreFocus = true) {
+  replacingBank = null;
+  const dialog = document.querySelector('dialog');
+  dialog?.close();
+  dialog?.remove();
+  if (restoreFocus) lastFocus?.focus({ preventScroll: true });
+}
+function confirmDialog(title: string, text: string, action: string, label: string, attrs = '', destructive = false) {
+  showDialog(title, `<p>${text}</p><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hủy') + button(action, label, destructive ? 'danger-solid' : 'primary', attrs));
+}
+function importDialog() {
+  if (!data.subjects.length) { catalogDialog('subject'); notify('Hãy tạo môn học trước khi nạp JSON.'); return; }
+  staged = null;
+  importIssue = null;
+  showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn file JSON hoặc dán nội dung.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Tối đa 20 MB</span></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
+}
+function showImportConfirmation(show: boolean) {
+  document.querySelector<HTMLElement>('#import-form')!.hidden = show;
+  document.querySelector<HTMLElement>('#import-controls')!.hidden = show;
+  document.querySelector<HTMLElement>('#import-confirmation')!.hidden = !show;
+  document.querySelector<HTMLElement>('#import-confirm-actions')!.hidden = !show;
+  document.querySelector('#dialog-title')!.textContent = show ? 'Xác nhận ghi đè ngân hàng câu hỏi' : 'Nạp ngân hàng câu hỏi';
+  document.querySelector('#modal-error')!.textContent = '';
+  document.querySelector<HTMLButtonElement>(`[data-action="${show ? 'cancel-replace-import' : 'confirm-import'}"]`)!.focus();
+}
+async function saveImportedQuestions(target: string, questions: Question[], signature?: string) {
+  await commit(draft => {
+    const subject = subjectById(draft, target);
+    if (signature !== undefined && JSON.stringify(subject) !== signature) throw new Error('Ngân hàng câu hỏi đã thay đổi ở cửa sổ khác. Hãy hủy xác nhận và kiểm tra lại trước khi ghi đè.');
+    const used = new Set(signature === undefined ? subject.questions.map(q => q.id) : []);
+    const added = questions.map(question => {
+      const q = structuredClone(question);
+      while (used.has(q.id)) q.id = crypto.randomUUID();
+      used.add(q.id);
+      return q;
+    });
+    if (signature === undefined) subject.questions.push(...added);
+    else {
+      subject.questions = added;
+      subject.topics = topicsOf({ ...subject, topics: [] });
+    }
+    subject.updatedAt = Date.now();
+  });
+  subjectId = target; settings.count = Math.min(20, currentSubject()!.questions.length);
+  settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }];
+  staged = null; previews.clear(); resetFilters(); closeDialog(); view = 'bank'; render();
+  notify(signature === undefined ? 'Đã thêm câu hỏi vào ngân hàng.' : 'Đã ghi đè ngân hàng câu hỏi.');
+}
+async function pickFile(accept: string): Promise<File | null> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = accept;
+    input.addEventListener('change', () => { resolve(input.files?.[0] ?? null); input.remove(); }, { once: true });
+    input.addEventListener('cancel', () => { resolve(null); input.remove(); }, { once: true });
+    input.click();
+  });
+}
+async function loadJsonFile(file: File) {
+  if (file.size > 20 * 1024 * 1024) throw new Error('File JSON vượt quá 20 MB.');
+  if (!/\.json$/i.test(file.name)) throw new Error('Vui lòng chọn file .json.');
+  (document.querySelector('#json-input') as HTMLTextAreaElement).value = await file.text();
+  document.querySelector('#file-name')!.textContent = file.name;
+  invalidateImport();
+}
+function field(id: string) { return (document.getElementById(id) as HTMLInputElement).value; }
+function invalidateImport() {
+  staged = null;
+  importIssue = null;
+  document.querySelector('#import-preview')?.replaceChildren();
+  document.querySelector('#modal-error')?.replaceChildren();
+  const confirm = document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]');
+  if (confirm) confirm.disabled = true;
+}
+function importIssueContext(issue: QuestionImportError) {
+  const source = (issue.source ?? {}) as Record<string, unknown>;
+  const tags = Array.isArray(source.tags) ? source.tags.filter(tag => typeof tag === 'string').join(' · ') : '';
+  return {
+    source,
+    topic: (typeof source.topic === 'string' ? source.topic.trim() : tags) || 'Chủ đề chung',
+    id: typeof source.id === 'string' || typeof source.id === 'number' ? String(source.id) : '',
+  };
+}
+
+async function validateImport() {
+  invalidateImport();
+  if (new Blob([field('json-input')]).size > 20 * 1024 * 1024) throw new Error('Nội dung JSON vượt quá 20 MB.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(field('json-input').replace(/^\uFEFF/, '')); } catch { throw new Error('JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.'); }
+  try { staged = normalizeQuestionImport(parsed, true); }
+  catch (error) {
+    if (!(error instanceof QuestionImportError)) throw error;
+    importIssue = error;
+    importSummary();
+    const subject = data.subjects.find(s => s.id === field('import-target'));
+    const { topic, id } = importIssueContext(error);
+    await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
+    return;
+  }
+  importSummary();
+  document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!.disabled = false;
+  document.querySelector('#modal-error')!.textContent = '';
+}
+function importSummary() {
+  const target = data.subjects.find(s => s.id === field('import-target'));
+  if (importIssue) {
+    const { source, topic, id } = importIssueContext(importIssue);
+    const choices = Array.isArray(source.options) ? source.options.slice(0, 12).map(value =>
+      `<li>${esc(excerpt(typeof value === 'object' && value ? value.text : value, 400))}</li>`).join('') : '';
+    document.querySelector('#import-preview')!.innerHTML = `<div class="inline-error"><details><summary><strong>${esc(target?.name)} › ${esc(topic)} · Câu ${importIssue.index + 1}${id ? ` · ID ${esc(id)}` : ''}</strong><br>${esc(importIssue.reason)} · Xem nhanh</summary><p>${esc(excerpt(source.question, 1000) || 'Thiếu nội dung câu hỏi.')}</p>${choices ? `<ol type="A">${choices}</ol>` : ''}</details></div>`;
+    return;
+  }
+  if (!staged) return;
+  const summary = field('import-mode') === 'replace'
+    ? `Thay ${target?.questions.length ?? 0} câu hỏi và ${target ? topicsOf(target).length : 0} chủ đề của môn ${esc(target?.name)}. Bạn sẽ cần xác nhận trước khi ghi đè.`
+    : `Thêm ${staged.length} câu vào ${esc(target?.name)}. Giữ lại các câu hỏi hiện có.`;
+  document.querySelector('#import-preview')!.innerHTML = `<div class="import-preview"><strong>${icon('check')} JSON hợp lệ · ${staged.length} câu hỏi</strong><div><span>${new Set(staged.map(q => q.topic)).size} chủ đề</span><span>${staged.filter(q => q.dynamic).length} câu động</span></div><p class="hint">${summary}</p></div>`;
+}
+function excerpt(value: unknown, limit = 160): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  return text.length > limit ? text.slice(0, limit) + '…' : text;
+}
+function download(name: string, value: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json;charset=utf-8' }));
+  const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function sample() {
+  download('exam-studio-mau.json', [
+    { id: 'array-size', topic: 'Bộ nhớ', difficulty: 'easy', question: 'Mảng {{n}} phần tử i32 chiếm bao nhiêu byte?', dynamic: { vars: ['n = randInt(3, 8)', 'ans = n * 4'] }, options: ['{{ans}} byte', '{{ans + 4}} byte', '{{n}} byte', '{{n * 2}} byte'], answer: 0, explanation: 'Mỗi i32 chiếm 4 byte. Tổng dung lượng là {{n}} × 4 = {{ans}} byte.' },
+    { id: 'binary-search', topic: 'Thuật toán', difficulty: 'medium', question: 'Độ phức tạp thời gian của tìm kiếm nhị phân trên mảng đã sắp xếp là gì?', options: ['O(n)', 'O(log n)', 'O(n²)', 'O(1)'], answer: 1, code: '', image: '', imageCaption: '', explanation: 'Mỗi bước loại bỏ một nửa không gian tìm kiếm.' },
+  ]);
+}
+async function refreshNativeSettings() {
+  if (!window.__TAURI__) return;
+  try { nativeSettings = await invoke<NativeSettings>('desktop_settings'); }
+  catch { nativeSettings = null; }
+}
+
+function updateSettingsPanel(): string {
+  const settings = nativeSettings;
+  if (!settings?.updaterSupported) return '';
+  const version = availableUpdate?.version ?? settings.availableVersion;
+  const last = settings.lastCheckedAt === null ? 'Chưa kiểm tra' : date(settings.lastCheckedAt * 1000);
+  return `<section class="settings-section" id="desktop-update-settings"><h3>Cập nhật ứng dụng</h3>
+    <label class="switch-row"><span>Tự kiểm tra cập nhật mỗi 30 ngày</span><input id="auto-check-update" type="checkbox"${checked(settings.autoCheck)}></label>
+    <p class="hint">Phiên bản v${esc(settings.version)} · ${esc(last)}${settings.autoCheck ? ` · Kiểm tra từ ${shortDate(settings.nextCheckAt * 1000)}` : ''}</p>
+    <div class="settings-actions">${button('check-update', 'Kiểm tra ngay')}${version ? button('confirm-update', `Cài v${esc(version)}`, 'primary') : ''}</div>
+    <p id="update-status" class="hint" role="status"></p>
+  </section>`;
+}
+
+async function checkUpdate(manual: boolean) {
+  if (!window.__TAURI__ || (!manual && (automaticUpdateCheck || busy || availableUpdate))) return;
+  if (!manual) automaticUpdateCheck = true;
+  const status = document.getElementById('update-status');
+  if (manual && status) status.textContent = 'Đang kiểm tra bản cập nhật…';
+  try {
+    const update = await invoke<typeof availableUpdate>('check_for_update', { manual });
+    if (manual || update) availableUpdate = update;
+    if (manual || update) {
+      await refreshNativeSettings();
+      const panel = document.getElementById('desktop-update-settings');
+      if (panel) {
+        panel.outerHTML = updateSettingsPanel();
+        const currentStatus = document.getElementById('update-status');
+        if (currentStatus) currentStatus.textContent = update ? `Đã có bản v${update.version}.` : 'Chưa có phiên bản mới trên GitHub Releases.';
+      } else if (update) {
+        notify(`Đã có bản v${update.version}. Mở Cài đặt để cài đặt.`);
+      }
+    }
+  } catch (error) {
+    if (manual) {
+      if (status) status.textContent = '';
+      throw error;
+    }
+  } finally {
+    if (!manual) automaticUpdateCheck = false;
+  }
+}
+
+function storageSettings(): string {
+  if (!desktop) {
+    return button('persist-storage', 'Yêu cầu giữ dữ liệu lâu dài', 'text') + '<p class="hint">Dữ liệu của bản web có thể bị xóa trong cài đặt trình duyệt.</p>';
+  }
+  return `${nativeSettings ? `<p class="storage-path">${esc(nativeSettings.directory)}</p>` : ''}
+    <div class="settings-actions">${button('open-data-folder', 'Mở thư mục dữ liệu')}${nativeSettings?.directoryEditable ? button('choose-data-directory', 'Đổi thư mục') : ''}</div>
+    <p class="hint">File SQLite · exam-studio.sqlite3</p>`;
+}
+
+function preferencesDialog() {
+  showDialog('Cài đặt và dữ liệu', `<section class="settings-section"><h3>Giao diện</h3><label>Chế độ hiển thị<select id="theme-select"><option value="system"${selected('system', (data.preferences?.theme ?? preference('theme', 'light')))}>Theo hệ thống</option><option value="light"${selected('light', (data.preferences?.theme ?? preference('theme', 'light')))}>Sáng</option><option value="dark"${selected('dark', (data.preferences?.theme ?? preference('theme', 'light')))}>Tối</option></select></label></section><section class="settings-section"><h3>Làm bài và xác nhận</h3><label class="switch-row"><span>Nhớ thời gian cho lần sau</span><input id="remember-duration" type="checkbox"${checked(rememberDuration)}></label><label class="switch-row form-row"><span>Hỏi lại trước khi xóa câu hỏi</span><input id="confirm-question-delete" type="checkbox"${checked(data.preferences?.confirmQuestionDelete !== false)}></label></section><section class="settings-section"><h3>Sao lưu dữ liệu</h3><p>Ngân hàng câu hỏi, lịch sử và bài đang làm được lưu ${dataLocation}. Xuất bản sao lưu để chuyển máy hoặc chuyển sang bản desktop.</p><div class="settings-actions">${button('backup', `${icon('download')} Xuất bản sao lưu`)}${button('restore', `${icon('upload')} Khôi phục từ file`)}</div><p class="hint">Khôi phục sẽ thay toàn bộ dữ liệu hiện tại. Hãy xuất bản sao lưu trước khi tiếp tục.</p></section><section class="settings-section"><h3>Lưu trữ</h3><p>${data.subjects.length} môn học · ${data.subjects.reduce((n, s) => n + s.questions.length, 0)} câu hỏi · ${data.history.length} lượt làm</p>${storageSettings()}</section>${updateSettingsPanel()}<p class="hint">Exam Studio v${appVersion} · ${desktop ? 'SQLite' : 'IndexedDB'}</p><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hoàn tất', 'primary'));
+}
+
+function questionEditor(id?: string) {
+  const subject = currentSubject();
+  if (!subject) throw new Error('Hãy chọn môn học.');
+  const original = id === undefined ? null : subject.questions.find(q => q.id === id);
+  if (original === undefined) throw new Error('Không tìm thấy câu hỏi.');
+  const question: Question = original ?? {
+    id: crypto.randomUUID(), topic: '', difficulty: 'medium', question: '', options: ['', '', '', ''], answer: 0,
+    code: '', image: '', imageCaption: '', explanation: '',
+  };
+  editingQuestion = { subjectId, id: question.id, original: structuredClone(original) };
+  const tools = `<div class="editor-tools"><label>Công thức<select id="editor-math"><option value="">Chèn công thức…</option>
+    ${[['Phân số', '\\(\\frac{a}{b}\\)'], ['Căn', '\\(\\sqrt{x}\\)'], ['Số mũ', '\\(x^{2}\\)'], ['Dòng riêng', '\\[a^{2} + b^{2} = c^{2}\\]']].map(([name, text]) => `<option value="${esc(text)}">${name}</option>`).join('')}</select></label>
+    <label>Ký tự<select id="editor-symbol"><option value="">Chèn ký tự…</option>${['≤', '≥', '≠', '×', '÷', '→', 'π', '∞', '√', '±', '∈', '∑'].map(symbol => `<option>${symbol}</option>`).join('')}</select></label></div>`;
+  showDialog(original ? 'Sửa câu hỏi' : 'Thêm câu hỏi', `<div id="question-editor">
+    <div class="import-target form-row"><label>Chủ đề<input id="question-topic" value="${esc(question.topic)}" maxlength="160"></label>
+    <label>Độ khó<select id="question-difficulty">${Object.entries(difficultyNames).map(([key, name]) => `<option value="${key}"${selected(key, question.difficulty)}>${name}</option>`).join('')}</select></label></div>
+    ${tools}<label class="form-row">Câu hỏi<textarea id="question-text" data-prose>${esc(question.question)}</textarea></label>
+    <fieldset class="editor-options"><legend>Đáp án · Chọn đáp án đúng</legend>${question.options.map((option, index) => `<label class="editor-option"><input type="radio" name="question-answer" value="${index}"${checked(index === question.answer)} aria-label="Đáp án đúng ${String.fromCharCode(65 + index)}"><span>${String.fromCharCode(65 + index)}</span><textarea data-prose data-editor-option="${index}" aria-label="Nội dung đáp án ${String.fromCharCode(65 + index)}">${esc(option)}</textarea></label>`).join('')}</fieldset>
+    <label class="form-row">Giải thích<textarea id="question-explanation" data-prose>${esc(question.explanation)}</textarea></label>
+    ${editorAttachments(question, 'code')}${editorAttachments(question, 'image')}
+    <details class="form-row" ${question.dynamic ? 'open' : ''}><summary>Biến câu động</summary><label>Mỗi dòng một khai báo<textarea id="question-vars" spellcheck="false" placeholder="Để trống cho câu thường">${esc(question.dynamic?.vars.join('\n') ?? '')}</textarea></label></details>
+    <section id="editor-preview" hidden aria-live="polite"></section><div id="modal-error" role="alert"></div></div>`,
+    button('close-dialog', 'Hủy') + button('preview-question', 'Xem trước') + button('save-question', 'Lưu câu hỏi', 'primary'), true);
+  proseInput = document.querySelector<HTMLTextAreaElement>('#question-text');
+}
+
+function editorAttachments(question: Question, kind: 'code' | 'image') {
+  const label = kind === 'code' ? 'Code' : 'Ảnh';
+  const slots = kind === 'code' ? codeSlots : imageSlots;
+  const items = slots.map(slot => {
+    const code = slot === 'code1' || slot === 'code2' ? questionCode(question)[slot] : undefined;
+    const image = slot === 'image1' || slot === 'image2' ? questionImages(question)[slot] : undefined;
+    const text = `${label} ${slot.slice(-1)}`;
+    const fields = kind === 'code' ? `<label>Đoạn code<textarea id="editor-${slot}" spellcheck="false">${esc(code)}</textarea></label>`
+      : `<label>URL hoặc Data URI<input id="editor-${slot}" value="${esc(image?.src)}"></label><label>Ảnh từ máy<input type="file" data-image-file="${slot}" accept="image/png,image/jpeg,image/webp,image/gif"></label><label>Chú thích<input id="editor-${slot}-caption" value="${esc(image?.caption)}"></label>`;
+    return `<details data-attachment="${slot}" ${code || image ? 'open' : 'hidden'}><summary>${text}</summary>${fields}<div class="issue-actions">${button('insert-attachment', 'Chèn vào nội dung', 'text', `data-slot="${slot}"`)}${button('remove-attachment', 'Xóa', 'text danger', `data-slot="${slot}" aria-label="Xóa ${text}"`)}</div></details>`;
+  });
+  const full = kind === 'code' ? Object.keys(questionCode(question)).length === 2 : Object.keys(questionImages(question)).length === 2;
+  return `<section class="editor-attachments"><div class="editor-attachment-heading"><strong>${label}</strong>${button('add-attachment', icon('plus'), 'icon-button', `data-kind="${kind}" aria-label="Thêm ${label.toLowerCase()}" ${full ? 'disabled' : ''}`)}</div>${items.join('')}</section>`;
+}
+
+function insertProse(text: string) {
+  if (!proseInput?.isConnected) return;
+  proseInput.setRangeText(text, proseInput.selectionStart, proseInput.selectionEnd, 'end');
+  proseInput.dispatchEvent(new Event('input', { bubbles: true }));
+  proseInput.focus();
+}
+
+function editorQuestion(): Question {
+  const vars = field('question-vars').split('\n').map(line => line.trim()).filter(Boolean);
+  const codeBlocks: Question['codeBlocks'] = {};
+  const images: Question['images'] = {};
+  for (const slot of codeSlots) {
+    const code = field(`editor-${slot}`);
+    if (code.trim()) codeBlocks[slot] = code;
+  }
+  for (const slot of imageSlots) {
+    const src = field(`editor-${slot}`).trim();
+    if (src) images[slot] = { src, caption: field(`editor-${slot}-caption`) };
+  }
+  const [question] = normalizeQuestions([{
+    id: editingQuestion!.id, topic: field('question-topic'), difficulty: field('question-difficulty'),
+    question: field('question-text'), explanation: field('question-explanation'),
+    options: [...document.querySelectorAll<HTMLTextAreaElement>('[data-editor-option]')].map(input => input.value),
+    answer: Number(document.querySelector<HTMLInputElement>('input[name="question-answer"]:checked')?.value),
+    codeBlocks: Object.keys(codeBlocks).length ? codeBlocks : undefined,
+    images: Object.keys(images).length ? images : undefined,
+    dynamic: vars.length ? { vars } : undefined,
+  }]);
+  // Keep the original single-attachment representation when a legacy question still uses it.
+  const original = editingQuestion?.original;
+  if (original?.code && !original.codeBlocks && codeBlocks.code1 && !codeBlocks.code2) {
+    question.code = codeBlocks.code1;
+    delete question.codeBlocks;
+  }
+  if (original?.image && !original.images && images.image1 && !images.image2) {
+    question.image = images.image1.src;
+    question.imageCaption = images.image1.caption;
+    delete question.images;
+  }
+  return question;
+}
+
+function ensurePreferences(draft: AppData) {
+  draft.preferences ??= { rememberDuration: true, examDuration: 45, practiceDuration: 45 };
+  return draft.preferences;
+}
+function requireBank() {
+  if (view !== 'bank') throw new Error('Mở Ngân hàng để quản lý môn học, chủ đề và câu hỏi.');
+}
+function historySubjects() {
+  const items = new Map(data.subjects.map(s => [s.id, { id: s.id, name: s.name, createdAt: s.createdAt ?? s.updatedAt }]));
+  for (const attempt of data.history) {
+    if (!items.has(attempt.subjectId)) items.set(attempt.subjectId, { id: attempt.subjectId, name: attempt.subject, createdAt: attempt.startedAt });
+  }
+  return [...items.values()];
+}
+function catalogItems() {
+  if (catalogKind === 'topic') return topicsOf(currentSubject()!);
+  return view === 'history' ? historySubjects() : data.subjects.map(s => ({ id: s.id, name: s.name, createdAt: s.createdAt ?? s.updatedAt }));
+}
+function catalogDialog(kind: 'subject' | 'topic') {
+  catalogKind = kind;
+  if (kind === 'topic') topicDraft = new Set(selectedTopics ?? topicsOf(currentSubject()!).map(t => t.name));
+  const manage = view === 'bank';
+  showDialog(kind === 'subject' ? 'Chọn môn học' : 'Chọn chủ đề',
+    `<div class="catalog-toolbar"><label class="search-field">${icon('search')}<input id="catalog-search" type="search" placeholder="${kind === 'subject' ? 'Tìm tên môn học' : 'Tìm tên chủ đề'}" aria-label="Tìm kiếm"></label><div class="catalog-filter">${button('toggle-catalog-filter', `${icon('sort')} Bộ lọc`, 'secondary', 'aria-expanded="false" aria-controls="catalog-sort-menu"')}<div id="catalog-sort-menu" class="catalog-sort-menu" hidden>${[['az', 'A → Z'], ['za', 'Z → A'], ['oldest', 'Ngày tạo ↑ Tăng dần'], ['newest', 'Ngày tạo ↓ Giảm dần']].map(([key, name]) => button('catalog-sort', `${icon('sort')} ${name}`, key === catalogOrder ? 'quiet' : 'text', `data-order="${key}" aria-pressed="${key === catalogOrder}"`)).join('')}</div></div>${manage ? button('create-catalog', icon('plus'), 'icon-button', `aria-label="Tạo ${kind === 'subject' ? 'môn học' : 'chủ đề'}"`) : ''}</div>
+    ${kind === 'topic' ? `<div class="catalog-selection">${button('topics-all', 'Chọn tất cả', 'text')}${button('topics-none', 'Bỏ chọn', 'text')}</div>` : ''}
+    <div id="catalog-results"></div>`,
+    kind === 'topic' ? button('close-dialog', 'Hủy') + button('apply-topics', 'Áp dụng', 'primary') : button('close-dialog', 'Đóng'), true);
+  renderCatalogResults();
+}
+function renderCatalogResults() {
+  const search = nameKey(field('catalog-search'));
+  const items = catalogItems().filter(item => nameKey(item.name).includes(search));
+  items.sort((a, b) => catalogOrder === 'az' ? a.name.localeCompare(b.name, 'vi') : catalogOrder === 'za' ? b.name.localeCompare(a.name, 'vi') : (catalogOrder === 'newest' ? -1 : 1) * ((a.createdAt ?? 0) - (b.createdAt ?? 0)));
+  const manage = view === 'bank';
+  document.querySelector('#catalog-results')!.innerHTML = `<p class="hint">${items.length} ${catalogKind === 'subject' ? 'môn' : 'chủ đề'}</p><div class="subject-picker-list">
+    ${view === 'history' && catalogKind === 'subject' ? button('pick-subject', 'Tất cả môn học', 'secondary', 'data-id=""') : ''}
+    ${items.map(item => {
+      const count = catalogKind === 'topic' ? currentSubject()!.questions.filter(q => q.topic === item.name).length : data.subjects.find(s => s.id === item.id)?.questions.length;
+      const label = `<span><strong>${esc(item.name)}</strong><small>${count !== undefined ? count + ' câu · ' : ''}${date(item.createdAt ?? 0)}</small></span>`;
+      const pick = catalogKind === 'topic' ? `<label class="catalog-topic-choice"><input type="checkbox" data-topic-select="${esc(item.name)}"${checked(topicDraft.has(item.name))}>${label}</label>` : button('pick-subject', label, 'catalog-pick', `data-id="${esc(item.id)}" aria-pressed="${item.id === (view === 'history' ? historySubjectId : subjectId)}"`);
+      return `<div class="catalog-row">${pick}${manage ? `<div class="catalog-row-actions">${button('rename-catalog', icon('edit'), 'icon-button', `data-id="${esc(item.id)}" aria-label="Sửa tên ${esc(item.name)}"`)}${button('delete-catalog', icon('trash'), 'icon-button danger', `data-id="${esc(item.id)}" aria-label="Xóa ${esc(item.name)}"`)}</div>` : ''}</div>`;
+    }).join('') || '<p>Không có kết quả phù hợp.</p>'}</div>`;
+}
+function namingDialog(sourceId = '') {
+  requireBank();
+  const source = catalogItems().find(item => item.id === sourceId);
+  naming = { kind: catalogKind, sourceId, subjectId, name: source?.name ?? '', targetId: '' };
+  showDialog(`${source ? 'Sửa tên' : 'Tạo'} ${catalogKind === 'subject' ? 'môn học' : 'chủ đề'}`,
+    `<label>Tên ${catalogKind === 'subject' ? 'môn học' : 'chủ đề'}<input id="catalog-name" maxlength="${catalogKind === 'subject' ? 120 : 160}" value="${esc(source?.name ?? '')}" autocomplete="off" aria-autocomplete="list" aria-controls="name-suggestions"></label><div id="name-suggestions" class="name-suggestions"></div><p id="merge-hint" class="hint"></p><div id="modal-error" role="alert"></div>`,
+    button('catalog-back', 'Quay lại') + button('save-catalog-name', 'Lưu', 'primary'));
+  renderNameSuggestions();
+}
+function renderNameSuggestions() {
+  if (!naming) return;
+  const value = nameKey(field('catalog-name'));
+  const items = catalogItems().filter(item => item.id !== naming!.sourceId && (!value || nameKey(item.name).includes(value))).slice(0, 8);
+  document.querySelector('#name-suggestions')!.innerHTML = items.map(item => button('suggest-name', esc(item.name), 'text', `data-id="${esc(item.id)}"`)).join('');
+  const target = items.find(item => nameKey(item.name) === value);
+  document.querySelector('#merge-hint')!.textContent = naming.sourceId && target ? `Lưu tên này sẽ gộp vào “${target.name}”. Bạn sẽ được xem xác nhận trước khi gộp.` : '';
+}
+function deleteSubjectDialog(id: string) {
+  requireBank();
+  const subject = subjectById(data, id);
+  deletingSubject = { id, name: subject.name, signature: JSON.stringify(subject) };
+  confirmDialog('Xóa môn học?', `Môn <strong>${esc(subject.name)}</strong> có <strong>${topicsOf(subject).length} chủ đề</strong> và <strong>${subject.questions.length} câu hỏi</strong>. Bạn có chắc muốn xóa môn cùng các câu hỏi này?`, 'type-delete-subject', 'Tiếp tục xóa', '', true);
+}
+async function saveCatalogName() {
+  requireBank();
+  if (!naming) return;
+  const change = { ...naming };
+  let nextId = change.sourceId;
+  await commit(draft => {
+    if (change.kind === 'subject') {
+      const source = change.sourceId ? subjectById(draft, change.sourceId) : null;
+      const target = draft.subjects.find(item => item.id !== change.sourceId && nameKey(item.name) === nameKey(change.name));
+      if ((target?.id ?? '') !== change.targetId) throw new Error('Danh sách môn đã thay đổi. Hãy mở lại để xác nhận.');
+      if (!source) {
+        if (target) throw new Error('Tên môn đã tồn tại.');
+        nextId = crypto.randomUUID();
+        draft.subjects.push({ id: nextId, name: change.name, createdAt: Date.now(), updatedAt: Date.now(), questions: [], topics: [] });
+      } else nextId = renameSubject(draft, change.sourceId, change.name);
+    } else {
+      const subject = subjectById(draft, change.subjectId);
+      const topics = topicsOf(subject);
+      const target = topics.find(item => item.id !== change.sourceId && nameKey(item.name) === nameKey(change.name));
+      if ((target?.id ?? '') !== change.targetId) throw new Error('Danh sách chủ đề đã thay đổi. Hãy mở lại để xác nhận.');
+      if (change.sourceId) renameTopic(subject, change.sourceId, change.name);
+      else {
+        if (target) throw new Error('Tên chủ đề đã tồn tại.');
+        subject.topics = [...topics, { id: crypto.randomUUID(), name: change.name, createdAt: Date.now() }];
+        subject.updatedAt = Date.now();
+      }
+    }
+  });
+  if (change.kind === 'subject') subjectId = nextId;
+  naming = null; previews.clear(); resetFilters(); render(); catalogDialog(change.kind);
+}
+async function deleteQuestion(id: string, skipFutureConfirmation: boolean) {
+  requireBank();
+  const target = subjectId;
+  await commit(draft => {
+    const subject = subjectById(draft, target);
+    if (!subject.questions.some(q => q.id === id)) throw new Error('Câu hỏi đã bị xóa.');
+    subject.topics = topicsOf(subject);
+    subject.questions = subject.questions.filter(q => q.id !== id);
+    subject.updatedAt = Date.now();
+    if (skipFutureConfirmation) ensurePreferences(draft).confirmQuestionDelete = false;
+  });
+  closeDialog(); previews.clear(); render(); notify('Đã xóa câu hỏi.');
+}
+
+async function finishExam() {
+  const activeId = data.active?.id;
+  if (!activeId) return;
+  await commit(draft => {
+    const a = draft.active;
+    if (!a || a.id !== activeId) return;
+    a.submittedAt = a.deadline && Date.now() >= a.deadline ? a.deadline : Date.now();
+    if (!draft.history.some(old => old.id === a.id)) draft.history.push(a);
+    draft.active = null;
+  });
+  if (data.history.some(a => a.id === activeId)) { reviewReturn = 'history'; reviewId = activeId; reviewIndex = 0; questionFilter = 'all'; view = 'review'; }
+  else view = 'history';
+  closeDialog(); render(); window.scrollTo({ top: 0 });
+}
+function updateClock() {
+  const a = data.active;
+  const clock = document.querySelector('#exam-clock');
+  if (!clock || !a) return;
+  const remaining = a.deadline ? a.deadline - Date.now() : Date.now() - a.startedAt;
+  clock.querySelector('span')!.textContent = duration(Math.max(0, remaining));
+  clock.classList.toggle('warning', !!a.deadline && remaining < 300000);
+  clock.classList.toggle('critical', !!a.deadline && remaining < 60000);
+}
+setInterval(async () => {
+  updateClock();
+  if (data.active?.deadline && Date.now() >= data.active.deadline && !busy) {
+    busy = true;
+    try { await finishExam(); notify('Đã hết giờ. Bài làm đã được nộp và lưu.'); }
+    catch (error) { notify(`Chưa lưu được bài hết giờ. ${(error as Error).message}`, true); }
+    finally { busy = false; }
+  }
+}, 1000);
+
+async function navigateQuestion(index: number) {
+  const a = view === 'review' ? data.history.find(a => a.id === reviewId) : data.active;
+  if (!a || index < 0 || index >= a.questions.length) return;
+  if (view === 'review') reviewIndex = index;
+  else await activeChange(a => { a.current = index; });
+  render();
+  document.querySelector('.question-panel')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+}
+
+async function handleAction(action: string, element: HTMLElement) {
+  const id = element.dataset.id ?? '';
+  switch (action) {
+    case 'quick-issue': case 'open-issue': case 'edit-issue': {
+      data = await readData();
+      const notice = id ? data.notifications?.find(n => n.id === id) : undefined;
+      const issue = id ? notice?.question && { ...notice.question, reason: notice.reason }
+        : setupFeedback?.issues[Number(element.dataset.index)];
+      if (!issue) return;
+      if (notice && !notice.seen) {
+        await commit(draft => {
+          const current = draft.notifications?.find(n => n.id === id);
+          if (current) current.seen = true;
+        });
+        refreshNotificationBell();
+      }
+      if (action === 'quick-issue') showIssue(issue, !!notice);
+      else openIssueQuestion(issue, action === 'edit-issue', !!notice);
+      break;
+    }
+    case 'notifications': data = await readData(); refreshNotificationBell(); notificationDialog(); break;
+    case 'seen-notice': case 'seen-all-notices': case 'delete-notice': case 'confirm-clear-notices': {
+      await commit(draft => {
+        if (action === 'confirm-clear-notices') draft.notifications = [];
+        else if (action === 'delete-notice') draft.notifications = draft.notifications?.filter(n => n.id !== id);
+        else for (const notice of draft.notifications ?? []) {
+          if (action === 'seen-all-notices' || notice.id === id) notice.seen = true;
+        }
+      });
+      refreshNotificationBell();
+      notificationDialog();
+      break;
+    }
+    case 'clear-notices': confirmDialog('Xóa nhật ký lỗi?', 'Toàn bộ thông báo đã lưu sẽ bị xóa.', 'confirm-clear-notices', 'Xóa tất cả', '', true); break;
+    case 'copy-notice': {
+      const notice = data.notifications?.find(n => n.id === id);
+      if (!notice) return;
+      const q = notice.question;
+      await navigator.clipboard.writeText([notice.operation, date(notice.time), q && `${q.subjectName} › ${q.topic} · ID ${q.questionId}`, q?.excerpt, notice.reason].filter(Boolean).join('\n'));
+      notify('Đã sao chép chi tiết lỗi.');
+      break;
+    }
+    case 'go-bank': view = 'bank'; render(); break;
+    case 'choose-topics': catalogDialog('topic'); break;
+    case 'toggle-catalog-filter': {
+      const menu = document.querySelector<HTMLElement>('#catalog-sort-menu')!;
+      menu.hidden = !menu.hidden; element.setAttribute('aria-expanded', String(!menu.hidden)); break;
+    }
+    case 'catalog-sort':
+      catalogOrder = element.dataset.order!;
+      document.querySelector<HTMLElement>('#catalog-sort-menu')!.hidden = true;
+      document.querySelector('[data-action="toggle-catalog-filter"]')!.setAttribute('aria-expanded', 'false');
+      document.querySelectorAll<HTMLElement>('[data-action="catalog-sort"]').forEach(item => {
+        const selected = item.dataset.order === catalogOrder;
+        item.setAttribute('aria-pressed', String(selected));
+        item.classList.toggle('quiet', selected); item.classList.toggle('text', !selected);
+      });
+      renderCatalogResults(); break;
+    case 'topics-all': topicDraft = new Set(topicsOf(currentSubject()!).map(t => t.name)); renderCatalogResults(); break;
+    case 'topics-none': topicDraft.clear(); renderCatalogResults(); break;
+    case 'apply-topics': selectedTopics = [...topicDraft]; bankPage = 0; closeDialog(); render(); break;
+    case 'create-catalog': namingDialog(); break;
+    case 'rename-catalog': namingDialog(id); break;
+    case 'catalog-back': catalogDialog(catalogKind); break;
+    case 'suggest-name': {
+      const item = catalogItems().find(item => item.id === id)!;
+      (document.querySelector('#catalog-name') as HTMLInputElement).value = item.name;
+      renderNameSuggestions(); break;
+    }
+    case 'save-catalog-name': {
+      requireBank();
+      if (!naming) return;
+      const name = field('catalog-name').trim();
+      if (!name) throw new Error('Hãy nhập tên.');
+      const target = catalogItems().find(item => item.id !== naming!.sourceId && nameKey(item.name) === nameKey(name));
+      if (!naming.sourceId && target) throw new Error('Tên đã tồn tại. Hãy chọn mục đó trong danh sách.');
+      naming.name = name; naming.targetId = target?.id ?? '';
+      if (target) {
+        confirmDialog('Gộp dữ liệu?', `Gộp <strong>${esc(catalogItems().find(item => item.id === naming!.sourceId)!.name)}</strong> vào <strong>${esc(target.name)}</strong>? Các câu hỏi sẽ được giữ lại. Câu có mã JSON trùng sẽ được cấp mã nguồn mới để giữ cả hai.`, 'confirm-catalog-name', 'Gộp dữ liệu');
+      } else await saveCatalogName();
+      break;
+    }
+    case 'confirm-catalog-name': await saveCatalogName(); break;
+    case 'delete-catalog': {
+      requireBank();
+      if (catalogKind === 'subject') deleteSubjectDialog(id);
+      else {
+        const topic = topicsOf(currentSubject()!).find(t => t.id === id)!;
+        const count = currentSubject()!.questions.filter(q => q.topic === topic.name).length;
+        confirmDialog('Xóa chủ đề?', `Xóa chủ đề <strong>${esc(topic.name)}</strong> cùng <strong>${count} câu hỏi</strong> thuộc chủ đề này?`, 'confirm-delete-topic', 'Xóa chủ đề', `data-id="${esc(id)}" data-subject="${esc(subjectId)}"`, true);
+      }
+      break;
+    }
+    case 'type-delete-subject': {
+      requireBank();
+      if (!deletingSubject) return;
+      showDialog('Xác nhận xóa môn học', `<p>Vui lòng nhập <strong class="copyable-name">${esc(deletingSubject.name)}</strong> để xác nhận xóa.</p><p class="hint">Bạn có thể chọn và sao chép tên môn ở trên.</p><label class="form-row">Tên môn học<input id="delete-subject-name" autocomplete="off" spellcheck="false"></label><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hủy') + button('confirm-delete-subject', 'Xóa môn học', 'danger-solid', 'disabled'));
+      break;
+    }
+    case 'confirm-delete-subject': {
+      requireBank();
+      if (!deletingSubject || field('delete-subject-name') !== deletingSubject.name) throw new Error('Tên môn học chưa khớp.');
+      const pending = deletingSubject;
+      await commit(draft => {
+        if (JSON.stringify(subjectById(draft, pending.id)) !== pending.signature) throw new Error('Môn học đã thay đổi. Hãy mở lại để kiểm tra số câu trước khi xóa.');
+        draft.subjects = draft.subjects.filter(s => s.id !== pending.id);
+      });
+      deletingSubject = null; closeDialog(); resetFilters(); render(); catalogDialog('subject'); break;
+    }
+    case 'confirm-delete-topic': {
+      requireBank();
+      await commit(draft => {
+        const subject = subjectById(draft, element.dataset.subject!);
+        const topics = topicsOf(subject);
+        const topic = topics.find(t => t.id === id);
+        if (!topic) throw new Error('Chủ đề đã bị xóa.');
+        subject.topics = topics.filter(t => t.id !== id);
+        subject.questions = subject.questions.filter(q => q.topic !== topic.name);
+        subject.updatedAt = Date.now();
+      });
+      closeDialog(); previews.clear(); resetFilters(); render(); catalogDialog('topic'); break;
+    }
+    case 'delete-question':
+      requireBank();
+      if (data.preferences?.confirmQuestionDelete === false) await deleteQuestion(id, false);
+      else showDialog('Xóa câu hỏi?', `<p>Bạn có chắc muốn xóa câu hỏi này?</p><label class="switch-row form-row"><span>Không hiện lại xác nhận này</span><input id="skip-delete-confirmation" type="checkbox"></label><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hủy') + button('confirm-delete-question', 'Xóa câu hỏi', 'danger-solid', `data-id="${esc(id)}"`));
+      break;
+    case 'confirm-delete-question': await deleteQuestion(id, !!document.querySelector<HTMLInputElement>('#skip-delete-confirmation')?.checked); break;
+    case 'home': case 'go-setup': goToSetup(); break;
+    case 'reload': window.location.reload(); break;
+    case 'navigate':
+      if (element.dataset.view === 'setup') goToSetup();
+      else { view = element.dataset.view as typeof view; render(); }
+      break;
+    case 'go-history': view = 'history'; render(); break;
+    case 'dashboard-history':
+      historySubjectId = dashboardSubjectId;
+      historyMode = dashboardMode;
+      historyRange = dashboardRange();
+      historyQuery = '';
+      view = 'history';
+      render();
+      break;
+    case 'clear-history-range': historyRange = null; render(); break;
+    case 'dashboard-dates': {
+      dashboardFrom = field('dashboard-from');
+      dashboardTo = field('dashboard-to');
+      const range = dateRange('custom', dashboardFrom, dashboardTo);
+      if (!range || !Number.isFinite(range.start) || !Number.isFinite(range.end) || range.start >= range.end) {
+        document.querySelector('#dashboard-date-error')!.textContent = 'Chọn hai ngày hợp lệ. Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.';
+        break;
+      }
+      dashboardCustomRange = range;
+      render();
+      break;
+    }
+    case 'choose-subject': catalogDialog('subject'); break;
+    case 'pick-subject': if (view === 'history') { historySubjectId = id; closeDialog(); render(); } else { closeDialog(); await handleAction('subject', element); } break;
+    case 'preset-duration': settings.duration = Number(element.dataset.minutes); await saveDuration(); render(); break;
+    case 'add-question': requireBank(); questionEditor(); break;
+    case 'edit-question': requireBank(); questionEditor(id); break;
+    case 'add-attachment': {
+      const group = element.closest('.editor-attachments')!;
+      const next = group.querySelector<HTMLDetailsElement>('[data-attachment][hidden]');
+      if (!next) break;
+      next.hidden = false;
+      next.open = true;
+      next.querySelector<HTMLElement>('textarea,input')?.focus();
+      (element as HTMLButtonElement).disabled = !group.querySelector('[data-attachment][hidden]');
+      break;
+    }
+    case 'remove-attachment': {
+      const details = element.closest<HTMLDetailsElement>('[data-attachment]')!;
+      details.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea').forEach(input => { input.value = ''; });
+      details.hidden = true;
+      details.open = false;
+      const add = details.closest('.editor-attachments')!.querySelector<HTMLButtonElement>('[data-action="add-attachment"]')!;
+      add.disabled = false;
+      add.focus();
+      document.querySelector<HTMLElement>('#editor-preview')!.hidden = true;
+      break;
+    }
+    case 'insert-attachment': insertProse(`[[${element.dataset.slot}]]`); break;
+    case 'preview-question': {
+      document.querySelector('#modal-error')!.textContent = '';
+      const preview = document.querySelector<HTMLElement>('#editor-preview')!;
+      preview.hidden = true;
+      const question = instantiate(editorQuestion());
+      preview.innerHTML = `<h3>Xem trước</h3>${questionBody(question, false)}${answerPreview(question)}`;
+      preview.hidden = false;
+      preview.scrollIntoView({ block: 'nearest' });
+      break;
+    }
+    case 'save-question': {
+      requireBank();
+      if (!editingQuestion) return;
+      const { original, subjectId: target } = editingQuestion;
+      const question = editorQuestion();
+      await commit(draft => {
+        const subject = subjectById(draft, target);
+        if (original) {
+          const index = subject.questions.findIndex(q => original.storageKey ? q.storageKey === original.storageKey : q.id === original.id);
+          if (index < 0) throw new Error('Câu hỏi đã bị xóa.');
+          if (JSON.stringify(subject.questions[index]) !== JSON.stringify(original)) throw new Error('Câu hỏi đã thay đổi ở cửa sổ khác. Hãy mở lại để sửa.');
+          if (original.storageKey) question.storageKey = original.storageKey;
+          subject.questions[index] = question;
+        } else subject.questions.push(question);
+        subject.updatedAt = Date.now();
+      });
+      editingQuestion = null; previews.clear(); closeDialog();
+      if (original) render();
+      else openIssueQuestion({
+        subjectId: target, subjectName: currentSubject()!.name, questionId: question.id,
+        topic: question.topic, excerpt: excerpt(question.question), reason: '',
+      }, false);
+      notify('Đã lưu câu hỏi.'); break;
+    }
+    case 'import': requireBank(); importDialog(); break;
+    case 'import-file': requireBank(); importDialog(); { const file = await pickFile('.json,application/json'); if (file) await loadJsonFile(file); } break;
+    case 'choose-json': { const file = await pickFile('.json,application/json'); if (file) await loadJsonFile(file); break; }
+    case 'sample': sample(); break;
+    case 'close-dialog': closeDialog(); break;
+    case 'preferences': await refreshNativeSettings(); preferencesDialog(); break;
+    case 'choose-data-directory': {
+      pendingDataDirectory = await invoke<string | null>('choose_data_directory');
+      if (pendingDataDirectory) {
+        confirmDialog('Đổi thư mục dữ liệu?', `Sao chép dữ liệu hiện tại sang <strong>${esc(pendingDataDirectory)}</strong> và dùng thư mục đó từ bây giờ. Bản ở thư mục cũ vẫn được giữ.`, 'apply-data-directory', 'Sao chép và đổi');
+      }
+      break;
+    }
+    case 'apply-data-directory':
+      if (!pendingDataDirectory) break;
+      await invoke('set_data_directory', { path: pendingDataDirectory });
+      pendingDataDirectory = null;
+      await refreshNativeSettings();
+      preferencesDialog();
+      notify('Đã đổi thư mục dữ liệu.');
+      break;
+    case 'check-update': await checkUpdate(true); break;
+    case 'confirm-update':
+      if (data.active) throw new Error('Hãy nộp bài đang làm trước khi cài bản cập nhật.');
+      if (!availableUpdate && nativeSettings?.availableVersion) await checkUpdate(true);
+      if (!availableUpdate) break;
+      confirmDialog(
+        `Cài Exam Studio v${esc(availableUpdate.version)}?`,
+        `Ứng dụng sẽ đóng để cài bản cập nhật.${availableUpdate.notes ? `<br><br>${esc(availableUpdate.notes).replace(/\r?\n/g, '<br>')}` : ''}`,
+        'install-update', 'Tải và cài',
+      );
+      break;
+    case 'install-update':
+      if (!availableUpdate) break;
+      element.textContent = 'Đang tải và xác minh…';
+      try { await invoke('install_update', { version: availableUpdate.version }); }
+      finally { element.textContent = 'Tải và cài'; }
+      break;
+    case 'validate-json': await validateImport(); break;
+    case 'confirm-import': {
+      requireBank();
+      if (!staged) throw new Error('Hãy kiểm tra JSON trước khi nạp.');
+      const target = field('import-target');
+      if (field('import-mode') === 'replace') {
+        const subject = subjectById(await readData(), target);
+        replacingBank = { targetId: target, signature: JSON.stringify(subject), questions: structuredClone(staged) };
+        document.querySelector('#import-confirmation')!.innerHTML = `<p>Bạn có chắc chắn muốn ghi đè ngân hàng câu hỏi của môn <strong>“${esc(subject.name)}”</strong> không?</p><p>Toàn bộ <strong>${subject.questions.length} câu hỏi hiện có</strong> và <strong>${topicsOf(subject).length} chủ đề hiện có</strong>, kể cả chủ đề rỗng, sẽ được thay bằng <strong>${staged.length} câu hỏi mới</strong> và <strong>${new Set(staged.map(q => q.topic)).size} chủ đề mới</strong>. Thao tác này không thể hoàn tác. Nếu muốn giữ lại ngân hàng cũ, hãy xuất bản sao lưu trước khi tiếp tục.</p><p class="hint">Các môn học khác, lịch sử làm bài và bài đang làm được giữ nguyên.</p>`;
+        showImportConfirmation(true);
+      } else await saveImportedQuestions(target, staged);
+      break;
+    }
+    case 'cancel-replace-import': replacingBank = null; showImportConfirmation(false); break;
+    case 'confirm-replace-import': {
+      requireBank();
+      if (!replacingBank || document.querySelector<HTMLElement>('#import-confirmation')?.hidden !== false) throw new Error('Hãy kiểm tra JSON và xác nhận lại trước khi ghi đè.');
+      const { targetId, questions, signature } = replacingBank;
+      await saveImportedQuestions(targetId, questions, signature);
+      break;
+    }
+    case 'subject': subjectId = id; setupFeedback = null; settings.count = Math.min(settings.count, currentSubject()!.questions.length); settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }]; resetFilters(); render(); break;
+    case 'allocation': settings.advanced = element.dataset.value === 'advanced'; render(); break;
+    case 'preset-count': settings.count = Number(element.dataset.count); render(); break;
+    case 'add-rule': if (settings.rules.length < 30) settings.rules.push({ topic: '*', difficulty: '*', count: 1 }); render(); break;
+    case 'remove-rule': if (settings.rules.length > 1) settings.rules.splice(Number(element.dataset.index), 1); render(); break;
+    case 'start': {
+      const subject = currentSubject();
+      if (!subject) return;
+      let attempt: Attempt;
+      setupFeedback = null;
+      try { attempt = createAttempt(subject.id, subject.name, subject.questions, settings); }
+      catch (error) {
+        const issues = error instanceof QuestionGenerationError ? error.failures.map(({ question, reason }) => ({
+          subjectId: subject.id, subjectName: subject.name, questionId: question.id, storageKey: question.storageKey,
+          topic: question.topic, excerpt: excerpt(question.question), reason,
+        })) : [];
+        setupFeedback = { subjectId: subject.id, message: (error as Error).message, issues };
+        await logIssues('Tạo đề', issues.length ? issues.map(({ reason, ...question }) => ({ reason, question })) : [{ reason: `${subject.name} · ${setupFeedback.message}` }]);
+        render();
+        document.querySelector<HTMLElement>('#setup-error-title')?.focus();
+        break;
+      }
+      await commit(draft => {
+        if (draft.active) throw new Error('Bạn có bài đang làm. Hãy tiếp tục và nộp bài trước khi tạo đề mới.');
+        const latest = draft.subjects.find(s => s.id === subject.id);
+        if (!latest || latest.updatedAt !== subject.updatedAt) throw new Error('Ngân hàng câu hỏi đã thay đổi ở tab khác. Hãy thử lại.');
+        draft.active = attempt;
+      });
+      view = 'exam'; questionFilter = 'all'; render(); window.scrollTo({ top: 0 }); break;
+    }
+    case 'resume': data = await readData(); if (!data.active) throw new Error('Bài làm đã được nộp hoặc thay đổi.'); view = 'exam'; questionFilter = 'all'; render(); break;
+    case 'answer': {
+      if (view !== 'exam' || !data.active) return;
+      const current = data.active.current;
+      const answer = Number(element.dataset.index);
+      await activeChange(a => { if (a.mode === 'practice' && a.answers[current] !== null) return; a.answers[current] = answer; });
+      render(); break;
+    }
+    case 'flag': { const current = data.active?.current; if (current !== undefined) await activeChange(a => { a.flags[current] = !a.flags[current]; }); render(); break; }
+    case 'jump': await navigateQuestion(Number(element.dataset.index)); break;
+    case 'previous': case 'next': await navigateQuestion((view === 'review' ? reviewIndex : data.active?.current ?? 0) + (action === 'next' ? 1 : -1)); break;
+    case 'palette-filter': questionFilter = element.dataset.value!; render(); break;
+    case 'leave-exam': if (view === 'review') { view = reviewReturn; render(); } else confirmDialog('Tạm rời bài làm?', 'Câu trả lời đã được lưu. Đồng hồ của bài có giới hạn thời gian sẽ tiếp tục chạy khi bạn rời màn hình.', 'save-leave', 'Lưu và thoát'); break;
+    case 'save-leave': closeDialog(); view = 'setup'; render(); break;
+    case 'submit': if (data.active) { const s = stats(data.active); confirmDialog('Nộp bài làm?', `Bạn đã trả lời <strong>${s.answered}/${data.active.questions.length}</strong> câu. Còn <strong>${s.blank} câu chưa trả lời</strong> và <strong>${data.active.flags.filter(Boolean).length} câu đánh dấu</strong>.`, 'confirm-submit', 'Nộp bài'); } break;
+    case 'confirm-submit': await finishExam(); notify('Đã nộp bài và lưu kết quả.'); break;
+    case 'review': reviewReturn = view === 'dashboard' ? 'dashboard' : 'history'; reviewId = id; reviewIndex = 0; questionFilter = 'all'; view = 'review'; render(); window.scrollTo({ top: 0 }); break;
+    case 'delete-attempt': confirmDialog('Xóa lượt làm?', 'Lượt làm này sẽ được xóa khỏi lịch sử.', 'confirm-delete-attempt', 'Xóa lượt làm', `data-id="${esc(id)}"`, true); break;
+    case 'confirm-delete-attempt': await commit(d => { d.history = d.history.filter(a => a.id !== id); }); closeDialog(); render(); notify('Đã xóa lượt làm.'); break;
+    case 'clear-history': confirmDialog('Xóa toàn bộ lịch sử?', `${data.history.length} lượt làm sẽ bị xóa. Bạn có thể xuất bản sao lưu trong Cài đặt trước khi thực hiện.`, 'confirm-clear-history', 'Xóa lịch sử', '', true); break;
+    case 'confirm-clear-history': await commit(d => { d.history = []; }); closeDialog(); render(); break;
+    case 'export-subject': download(`${currentSubject()!.name.replace(/[^\p{L}\p{N}_-]/gu, '-')}.json`, currentSubject()!.questions.map(({ storageKey, ...question }) => question)); break;
+    case 'backup': data = await readData(); download(`exam-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, data); notify('Đã tạo file sao lưu để tải xuống.'); break;
+    case 'restore': {
+      const file = await pickFile('.json,application/json');
+      if (!file) return;
+      if (file.size > 100 * 1024 * 1024) throw new Error('Bản sao lưu vượt quá 100 MB.');
+      const restored = validateBackup(JSON.parse((await file.text()).replace(/^\uFEFF/, '')));
+      pendingRestore = restored;
+      confirmDialog('Khôi phục bản sao lưu?', `Bản sao lưu có <strong>${restored.subjects.length} môn</strong>, <strong>${restored.history.length} lượt làm</strong>${restored.active ? ' và một bài đang làm' : ''}. Dữ liệu hiện tại sẽ được thay toàn bộ.`, 'confirm-restore', 'Khôi phục dữ liệu', '', true); break;
+    }
+    case 'confirm-restore': {
+      if (!pendingRestore) return;
+      const restored = pendingRestore;
+      await commit(d => { Object.assign(d, restored, { revision: d.revision, notifications: restored.notifications }); });
+      pendingRestore = null; previews.clear(); resetFilters(); closeDialog(); view = 'setup'; render(); notify('Đã khôi phục dữ liệu.'); break;
+    }
+    case 'open-data-folder': {
+      const error = await desktop?.openDataFolder();
+      if (error) throw new Error(error);
+      break;
+    }
+    case 'persist-storage': { const granted = await navigator.storage?.persist?.(); notify(granted ? 'Trình duyệt đã cấp quyền giữ dữ liệu lâu dài.' : 'Trình duyệt chưa cấp quyền. Bạn vẫn có thể xuất bản sao lưu.'); break; }
+    case 'reset-filters': resetFilters(); render(); break;
+    case 'bank-prev': bankPage--; render(); window.scrollTo({ top: 0 }); break;
+    case 'bank-next': bankPage++; render(); window.scrollTo({ top: 0 }); break;
+    case 'preview-dynamic': previews.delete(`${subjectId}/${id}`); render(); break;
+    case 'copy-code': await navigator.clipboard.writeText(element.closest('.code-block')!.querySelector('code')!.textContent!); notify('Đã sao chép code.'); break;
+    case 'image': showDialog('Ảnh câu hỏi', `<figure class="lightbox"><img src="${esc(element.dataset.src)}" alt="${esc(element.dataset.caption || 'Ảnh câu hỏi')}" referrerpolicy="no-referrer"><figcaption>${esc(element.dataset.caption)}</figcaption></figure>`, '', true); break;
+    case 'font-smaller': case 'font-larger': fontSize = Math.max(16, Math.min(24, fontSize + (action === 'font-larger' ? 1 : -1))); setPreference('font-size', String(fontSize)); applyTheme(); break;
+  }
+}
+let pendingRestore: AppData | null = null;
+function resetFilters() { query = ''; selectedTopics = null; difficultyFilter = '*'; bankPage = 0; }
+
+document.addEventListener('click', async event => {
+  const element = (event.target as HTMLElement).closest<HTMLElement>('[data-action]');
+  if (!element || element.hasAttribute('disabled')) return;
+  event.preventDefault();
+  if (busy) return;
+  busy = true;
+  root.setAttribute('aria-busy', 'true');
+  element.setAttribute('aria-busy', 'true');
+  try { await handleAction(element.dataset.action!, element); }
+  catch (error) {
+    const message = (error as Error).message || 'Không thể hoàn thành thao tác. Vui lòng thử lại.';
+    const modalError = document.querySelector('#modal-error');
+    if (modalError) modalError.textContent = message;
+    else notify(message, true);
+    const operation = ({
+      start: 'Tạo đề', 'validate-json': 'Kiểm tra JSON', 'confirm-import': 'Nạp ngân hàng',
+      'confirm-replace-import': 'Ghi đè ngân hàng', 'save-question': 'Lưu câu hỏi',
+      restore: 'Khôi phục dữ liệu', 'confirm-restore': 'Khôi phục dữ liệu',
+    } as Record<string, string>)[element.dataset.action!];
+    if (operation) {
+      const subject = editingQuestion && currentSubject();
+      const question = element.dataset.action === 'save-question' && subject && editingQuestion?.original;
+      await logIssues(operation, [{
+        reason: message, ...(question && subject ? { question: {
+          subjectId: subject.id, subjectName: subject.name, questionId: question.id, storageKey: question.storageKey,
+          topic: question.topic, excerpt: excerpt(question.question),
+        } } : {}),
+      }]);
+    }
+  } finally {
+    busy = false; root.removeAttribute('aria-busy'); element.removeAttribute('aria-busy');
+  }
+});
+
+document.addEventListener('input', event => {
+  const target = event.target as HTMLInputElement;
+  if (target.id === 'catalog-search') renderCatalogResults();
+  if (target.id === 'catalog-name') renderNameSuggestions();
+  if (target.id === 'delete-subject-name') document.querySelector<HTMLButtonElement>('[data-action="confirm-delete-subject"]')!.disabled = target.value !== deletingSubject?.name;
+  if (target.id === 'bank-search') { query = target.value; bankPage = 0; render(); }
+  if (target.id === 'history-search') { historyQuery = target.value; render(); }
+  if (target.id === 'json-input') invalidateImport();
+  if (target.closest('#question-editor')) {
+    document.querySelector('#modal-error')?.replaceChildren();
+    document.querySelector<HTMLElement>('#editor-preview')!.hidden = true;
+  }
+});
+document.addEventListener('focusin', event => {
+  const target = event.target as HTMLElement;
+  if (target.matches('textarea[data-prose]')) proseInput = target as HTMLTextAreaElement;
+});
+document.addEventListener('change', async event => {
+  const target = event.target as HTMLInputElement;
+  if (target.id === 'editor-math' || target.id === 'editor-symbol') {
+    if (target.value) insertProse(target.value);
+    target.value = '';
+    return;
+  }
+  if (target.dataset.imageFile) {
+    const file = target.files?.[0];
+    if (!file) return;
+    const input = document.querySelector<HTMLInputElement>(`#editor-${target.dataset.imageFile}`)!;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (target.files?.[0] !== file || !input.isConnected) return;
+      input.value = String(reader.result);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    reader.onerror = () => {
+      if (input.isConnected) document.querySelector('#modal-error')!.textContent = 'Không đọc được file ảnh.';
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+  if (target.id === 'remember-duration') {
+    rememberDuration = target.checked;
+    try { await saveDuration(); } catch (error) { notify((error as Error).message, true); }
+  }
+  if (target.id === 'theme-select') {
+    setPreference('theme', target.value);
+    try { await commit(draft => { ensurePreferences(draft).theme = target.value as 'light' | 'dark' | 'system'; }); applyTheme(); } catch (error) { notify((error as Error).message, true); }
+  }
+  if (target.id === 'auto-check-update') {
+    const enabled = target.checked;
+    target.disabled = true;
+    try {
+      await invoke('set_auto_check', { enabled });
+      await refreshNativeSettings();
+      target.closest('section')?.insertAdjacentHTML('afterend', updateSettingsPanel());
+      target.closest('section')?.remove();
+      document.getElementById(target.id)?.focus({ preventScroll: true });
+      if (enabled) void checkUpdate(false);
+    } catch (error) {
+      target.checked = !enabled;
+      notify((error as Error).message, true);
+    } finally { target.disabled = false; }
+    return;
+  }
+  if (target.id === 'confirm-question-delete') {
+    try { await commit(draft => { ensurePreferences(draft).confirmQuestionDelete = target.checked; }); } catch (error) { notify((error as Error).message, true); }
+  }
+  if (target.id === 'history-mode') { historyMode = target.value; render(); }
+  if (target.id === 'dashboard-subject') { dashboardSubjectId = target.value; render(); }
+  if (target.id === 'dashboard-mode') { dashboardMode = target.value as ResultMode; render(); }
+  if (target.id === 'dashboard-period') { dashboardPeriod = target.value; render(); }
+  if (target.id === 'dashboard-from') dashboardFrom = target.value;
+  if (target.id === 'dashboard-to') dashboardTo = target.value;
+  if (target.matches('[data-topic-select]')) { if (target.checked) topicDraft.add(target.dataset.topicSelect!); else topicDraft.delete(target.dataset.topicSelect!); }
+  if (target.id === 'difficulty-filter') { difficultyFilter = target.value; bankPage = 0; render(); }
+  if (target.id === 'import-target' || target.id === 'import-mode') importSummary();
+  const setting = target.dataset.setting;
+  if (!setting) return;
+  if (setting === 'subject') { subjectId = target.value; resetFilters(); render(); return; }
+  // Updating a number must preserve the button receiving the user's next click after blur.
+  if (setting === 'count' || setting === 'duration' || setting === 'rule-count') {
+    if (setting === 'rule-count') settings.rules[Number(target.dataset.index)].count = Number(target.value);
+    else settings[setting] = Number(target.value);
+    if (setting === 'duration') {
+      root.querySelectorAll<HTMLElement>('[data-action="preset-duration"]').forEach(button => {
+        const active = Number(button.dataset.minutes) === settings.duration;
+        button.classList.toggle('selected', active); button.setAttribute('aria-pressed', String(active));
+      });
+      try { await saveDuration(); } catch (error) { notify((error as Error).message, true); }
+    }
+    const total = settings.advanced ? settings.rules.reduce((sum, rule) => sum + rule.count, 0) : settings.count;
+    const summary = root.querySelector('.exam-summary strong');
+    if (summary) summary.innerHTML = `${total}<small> câu</small>`;
+    root.querySelectorAll<HTMLElement>('[data-action="preset-count"]').forEach(button => button.classList.toggle('selected', Number(button.dataset.count) === settings.count));
+    return;
+  }
+  if (setting.startsWith('rule-')) {
+    const rule = settings.rules[Number(target.dataset.index)];
+    if (setting === 'rule-topic') rule.topic = target.value;
+    if (setting === 'rule-difficulty') rule.difficulty = target.value;
+  } else if (setting === 'shuffleQuestions' || setting === 'shuffleOptions') settings[setting] = target.checked;
+  else if (setting === 'mode') {
+    settings.mode = target.value as ExamSettings['mode'];
+    settings.duration = rememberDuration ? data.preferences?.[settings.mode === 'exam' ? 'examDuration' : 'practiceDuration'] ?? 45 : 45;
+  }
+  render();
+});
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]') || busy || event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).matches('input,textarea,select,[contenteditable]')) return;
+  if (view !== 'exam' && view !== 'review') return;
+  let action: HTMLElement | null = null;
+  if (event.key === 'ArrowLeft') action = root.querySelector('[data-action="previous"]');
+  if (event.key === 'ArrowRight') action = root.querySelector('[data-action="next"]');
+  if (view === 'exam' && /^[1-9]$/.test(event.key)) action = root.querySelector(`[data-action="answer"][data-index="${Number(event.key) - 1}"]`);
+  if (action && !action.hasAttribute('disabled')) { event.preventDefault(); action.click(); }
+});
+document.addEventListener('dragover', event => { if (view === 'bank' && !data.subjects.length) { event.preventDefault(); document.querySelector('#drop-zone')?.classList.add('dragging'); } });
+document.addEventListener('dragleave', event => { if (!event.relatedTarget) document.querySelector('#drop-zone')?.classList.remove('dragging'); });
+document.addEventListener('drop', async event => {
+  event.preventDefault();
+  if (view !== 'bank' || data.subjects.length || busy) return;
+  const file = event.dataTransfer?.files[0];
+  if (file) { importDialog(); try { await loadJsonFile(file); } catch (error) { document.querySelector('#modal-error')!.textContent = (error as Error).message; } }
+});
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && !busy && !document.querySelector('dialog[open]')) {
+    try { data = await readData(); ensureSubject(); if (view === 'exam' && !data.active) view = 'history'; render(); } catch { notify('Chưa đọc được dữ liệu. Hãy tải lại trang.', true); }
+  }
+});
+
+async function boot() {
+  try {
+    await openStorage(); data = await readData(); ensureSubject();
+    settings.count = Math.min(settings.count, currentSubject()?.questions.length ?? settings.count);
+    settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()?.questions.length ?? 10) }];
+    applyTheme();
+    rememberDuration = data.preferences?.rememberDuration ?? true;
+    if (rememberDuration) settings.duration = data.preferences?.examDuration ?? 45;
+    if (data.active) view = 'exam';
+    render();
+    if (window.__TAURI__) {
+      const scheduleUpdateCheck = () => {
+        void checkUpdate(false);
+        window.setTimeout(scheduleUpdateCheck, 60 * 60 * 1000);
+      };
+      scheduleUpdateCheck();
+    }
+  } catch (error) {
+    root.innerHTML = `<main class="main">${emptyState('Chưa mở được dữ liệu', desktop ? 'Hãy kiểm tra dung lượng và quyền truy cập thư mục dữ liệu của ứng dụng.' : 'Hãy mở app qua localhost hoặc HTTPS và cho phép trình duyệt lưu dữ liệu.', button('reload', 'Tải lại', 'primary'))}<p class="inline-error">${esc((error as Error).message)}</p></main>`;
+  }
+}
+void boot();

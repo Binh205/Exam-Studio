@@ -1,0 +1,73 @@
+export type Difficulty = 'easy' | 'medium' | 'hard';
+export type CodeSlot = 'code1' | 'code2';
+export type ImageSlot = 'image1' | 'image2';
+export interface QuestionImage { src: string; caption: string }
+export interface Question {
+  storageKey?: string;
+  id: string;
+  topic: string;
+  difficulty: Difficulty;
+  question: string;
+  options: string[];
+  answer: number;
+  code: string;
+  image: string;
+  imageCaption: string;
+  contentVersion?: 1;
+  codeBlocks?: Partial<Record<CodeSlot, string>>;
+  images?: Partial<Record<ImageSlot, QuestionImage>>;
+  explanation: string;
+  dynamic?: { vars: string[] };
+  generatedVars?: Record<string, unknown>;
+}
+export interface Topic { id: string; name: string; createdAt: number }
+export interface Subject { id: string; name: string; questions: Question[]; updatedAt: number; createdAt?: number; topics?: Topic[] }
+export interface Rule { topic: string; difficulty: string; count: number }
+export interface ExamSettings {
+  count: number;
+  duration: number;
+  mode: 'practice' | 'exam';
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  advanced: boolean;
+  rules: Rule[];
+}
+export interface Attempt {
+  id: string;
+  subject: string;
+  subjectId: string;
+  mode: 'practice' | 'exam';
+  startedAt: number;
+  deadline: number | null;
+  submittedAt?: number;
+  questions: Question[];
+  answers: (number | null)[];
+  flags: boolean[];
+  current: number;
+}
+export interface AppData {
+  preferences?: { rememberDuration: boolean; examDuration: number; practiceDuration: number; confirmQuestionDelete?: boolean; theme?: 'light' | 'dark' | 'system' };
+  version: 1;
+  revision: number;
+  subjects: Subject[];
+  history: Attempt[];
+  active: Attempt | null;
+  notifications?: ErrorNotice[];
+}
+
+export interface ErrorNotice {
+  id: string;
+  operation: string;
+  reason: string;
+  time: number;
+  count: number;
+  seen: boolean;
+  question?: {
+    subjectId: string;
+    subjectName: string;
+    questionId: string;
+    storageKey?: string;
+    topic: string;
+    excerpt: string;
+  };
+}
