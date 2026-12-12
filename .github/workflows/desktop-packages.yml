@@ -1,0 +1,87 @@
+name: Ubuntu and macOS packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      signed_macos:
+        description: Sign and notarize macOS packages (requires Apple secrets)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+            target: x86_64-unknown-linux-gnu
+            arch: x64
+          - runner: macos-15
+            platform: macos
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos
+            target: x86_64-apple-darwin
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          cache: npm
+      - name: Ubuntu build dependencies
+        if: matrix.platform == 'linux'
+        run: sudo bash scripts/setup-ubuntu.sh
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Frontend and persistence tests
+        run: npm test
+      - name: Build Ubuntu
+        if: matrix.platform == 'linux'
+        run: npm run package:linux
+      - name: Build macOS development package
+        if: matrix.platform == 'macos' && !inputs.signed_macos
+        run: npm run package:mac -- --target ${{ matrix.target }}
+      - name: Build signed and notarized macOS package
+        if: matrix.platform == 'macos' && inputs.signed_macos
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$APPLE_CERTIFICATE" || { echo 'Missing Apple certificate secret'; exit 1; }
+          npm run package:mac -- --target ${{ matrix.target }} --signed
+      - name: Rust persistence and storage tests
+        run: cargo test --release --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --locked
+      - name: Install and verify Ubuntu package
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get install -y ./release/linux-x64/*.deb
+          bash scripts/verify-deb.sh release/linux-x64/*.deb
+      - name: Verify macOS package
+        if: matrix.platform == 'macos'
+        run: bash scripts/verify-macos.sh release/macos-${{ matrix.arch }}/*.dmg ${{ matrix.target }} ${{ inputs.signed_macos && 'signed' || 'development' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Exam-Studio-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release/${{ matrix.platform }}-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 30

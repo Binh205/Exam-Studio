@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "publisher": "Exam Studio",
+    "homepage": "https://github.com/Binh205/Exam-Studio",
+    "targets": ["dmg"],
+    "category": "Education",
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    }
+  }
+}

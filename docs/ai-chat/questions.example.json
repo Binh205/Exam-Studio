@@ -1,0 +1,18 @@
+[
+  {
+    "topic": "Cấu trúc dữ liệu",
+    "difficulty": "easy",
+    "question": "Nếu lần lượt đưa A, B và C vào một hàng đợi FIFO, phần tử nào được lấy ra trước?",
+    "options": ["A", "B", "C", "Không xác định"],
+    "answer": 0,
+    "explanation": "FIFO lấy phần tử vào trước ra trước. A được đưa vào đầu tiên."
+  },
+  {
+    "topic": "Cấu trúc dữ liệu",
+    "difficulty": "medium",
+    "question": "Một ngăn xếp đang rỗng. Sau khi lần lượt đẩy 4, đẩy 7, lấy một phần tử ra và đẩy 9, phần tử nào nằm ở đỉnh?",
+    "options": ["4", "7", "9", "Ngăn xếp rỗng"],
+    "answer": 2,
+    "explanation": "Lần lấy phần tử ra loại 7. Thao tác cuối đưa 9 lên đỉnh ngăn xếp."
+  }
+]

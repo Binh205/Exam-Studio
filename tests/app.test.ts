@@ -405,7 +405,8 @@ for (const storage of ['IndexedDB', 'SQLite'] as const) {
 
       await app.click('navigate', '[data-view="setup"]');
       await app.click('start'); await app.click('submit'); await app.click('confirm-submit');
-      await app.click('go-setup'); await app.click('start'); await app.click('leave-exam');
+      await app.click('home'); await app.click('navigate', '[data-view="setup"]');
+      await app.click('start'); await app.click('leave-exam');
       await app.click('save-leave');
       await app.click('navigate', '[data-view="bank"]');
       await app.click('choose-subject'); await app.click('create-catalog');

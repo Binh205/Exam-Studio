@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "publisher": "Exam Studio",
+    "homepage": "https://github.com/Binh205/Exam-Studio",
+    "targets": ["deb"],
+    "category": "Education",
+    "shortDescription": "Offline exam practice and question banks",
+    "longDescription": "Create practice exams from your own JSON question banks. Review results and keep your subjects, questions and exam history in a local SQLite database.",
+    "linux": {
+      "deb": {
+        "depends": ["libc6 (>= 2.39)"],
+        "section": "education"
+      }
+    }
+  }
+}
