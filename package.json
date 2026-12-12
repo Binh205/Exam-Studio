@@ -1,6 +1,6 @@
 {
   "name": "exam-studio",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Ứng dụng ôn luyện và thi thử offline",
   "author": "Exam Studio",
   "main": "desktop/main.cjs",

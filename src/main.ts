@@ -265,16 +265,27 @@ function saveFeedbackDraft() {
 }
 
 function feedbackView(): string {
-  return `${pageHeading('Góp ý', 'Báo lỗi, đề xuất tính năng hoặc gửi ý kiến về Exam Studio.')}
-    <section class="panel feedback-panel" aria-label="Soạn góp ý">
+  return `<section class="feedback-page" aria-labelledby="feedback-heading">
+    <header class="feedback-heading"><h1 id="feedback-heading">Góp ý một chút,</h1><p>để Exam Studio tốt hơn mỗi ngày.</p></header>
+    <div class="feedback-card">
+      <aside class="feedback-art" aria-label="Góc nhỏ của bạn">
+        <img class="feedback-painting" src="${import.meta.env.BASE_URL}feedback/starrynight.png" alt="Bức tranh rồng giữa bầu trời đêm đầy sao" width="828" height="663">
+        <div class="feedback-art-caption">
+          <img class="feedback-avatar" src="${import.meta.env.BASE_URL}feedback/Levianeer.png" alt="" width="1200" height="1200">
+          <p>Raidnity<br>Ăn coi nồi, ngồi coi phim</p>
+        </div>
+      </aside>
+      <section class="feedback-panel" aria-label="Soạn góp ý">
       <label>Loại góp ý<select id="feedback-type">${Object.entries(feedbackTypes).map(([value, label]) =>
         `<option value="${value}"${selected(value, feedbackDraft.type)}>${label}</option>`).join('')}</select></label>
-      <label>Tiêu đề<input id="feedback-title" maxlength="120" required value="${esc(feedbackDraft.title)}"></label>
-      <label>Nội dung<textarea id="feedback-description" maxlength="6000" required placeholder="${feedbackDraft.type === 'bug' ? 'Chuyện gì xảy ra và bạn mong đợi điều gì?' : 'Bạn muốn thay đổi điều gì và vì sao?'}">${esc(feedbackDraft.description)}</textarea></label>
-      ${feedbackDraft.type === 'bug' ? `<label>Các bước tái hiện (không bắt buộc)<textarea id="feedback-steps" maxlength="3000" placeholder="Bạn đã thao tác thế nào trước khi gặp lỗi?">${esc(feedbackDraft.steps)}</textarea></label>` : ''}
+      <label>Tiêu đề<input id="feedback-title" maxlength="120" required placeholder="Bạn muốn chia sẻ điều gì?" value="${esc(feedbackDraft.title)}"></label>
+      <label>Nội dung<textarea id="feedback-description" maxlength="6000" required placeholder="${feedbackDraft.type === 'bug' ? 'Chuyện gì xảy ra và bạn mong đợi điều gì?' : 'Kể mình nghe ý tưởng hoặc vấn đề bạn gặp nhé…'}">${esc(feedbackDraft.description)}</textarea></label>
+      ${feedbackDraft.type === 'bug' ? `<details class="feedback-steps"${feedbackDraft.steps.trim() ? ' open' : ''}><summary>Thêm các bước tái hiện (không bắt buộc)</summary><label>Các bước tái hiện<textarea id="feedback-steps" maxlength="3000" placeholder="Bạn đã thao tác thế nào trước khi gặp lỗi?">${esc(feedbackDraft.steps)}</textarea></label></details>` : ''}
       <p class="hint">Bản nháp được lưu trên thiết bị này. Issue trên GitHub là công khai. Hãy bỏ thông tin cá nhân và dữ liệu ngân hàng đề trước khi gửi.</p>
       <div id="feedback-error" class="inline-error" role="alert" hidden></div>
       <div class="feedback-actions">${button('clear-feedback', 'Xóa bản nháp')}${button('preview-feedback', 'Xem trước', 'primary')}</div>
+      </section>
+    </div>
     </section>`;
 }
 

@@ -267,7 +267,48 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
 .dashboard-section { margin-bottom: 20px; }
 .dashboard-section > h2 { margin-bottom: 12px; }
 .feedback-panel, .feedback-preview { display: grid; gap: 16px; }
-.feedback-panel { max-width: 760px; }
+.feedback-page { max-width: 1320px; margin: 0 auto; }
+.feedback-heading { text-align: center; margin-bottom: 32px; }
+.feedback-heading h1 { font-size: clamp(30px, 3.5vw, 42px); }
+.feedback-heading p { margin-top: 8px; color: var(--muted); font-size: clamp(15px, 1.6vw, 19px); }
+.feedback-card { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1fr); align-items: stretch; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 24px; box-shadow: var(--shadow); }
+.feedback-card::before { content: ''; position: absolute; inset: -40px; z-index: -1; border-radius: 50%; background: radial-gradient(ellipse, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%); pointer-events: none; }
+.feedback-art { position: relative; isolation: isolate; overflow: hidden; border-radius: 23px 0 0 23px; min-height: 550px; background: #102b44; color: #fff; }
+.feedback-painting { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -2; }
+.feedback-art::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, #10223a33, transparent 35%, #10223a30 58%, #10223af5); }
+.feedback-art-label { display: inline-flex; align-items: center; gap: 8px; margin: 18px; padding: 6px 12px; border: 1px solid #ffffff30; border-radius: 20px; background: #10223ac9; font-size: 13px; font-weight: 600; }
+.feedback-art-label::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #27d3be; }
+.feedback-art-caption { position: absolute; inset: auto 20px 24px; display: grid; justify-items: center; gap: 12px; text-align: center; }
+.feedback-avatar { width: 84px; height: 84px; padding: 3px; object-fit: cover; object-position: center; border: 2px solid #f7f6f2; border-radius: 50%; background: #173b50; box-shadow: 0 4px 16px #0004; }
+.feedback-art-caption p { font-size: 14px; font-style: italic; text-wrap: balance; }
+.feedback-panel { min-width: 0; align-content: start; padding: 28px; }
+.feedback-panel > label { font-weight: 600; }
+.feedback-panel .feedback-actions { margin-top: auto; padding-top: 12px; }
+.feedback-steps { font-size: 13px; color: var(--muted); }
+.feedback-steps summary { cursor: pointer; width: fit-content; border-radius: 4px; }
+.feedback-steps summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.feedback-steps[open] summary { margin-bottom: 10px; }
+.feedback-steps label { color: var(--text); }
+.feedback-steps:not([open]) > label { display: none; }
+@media (max-width: 900px) and (min-width: 701px) {
+  .feedback-card { grid-template-columns: minmax(0, .75fr) minmax(0, 1fr); }
+  .feedback-art { min-height: 500px; }
+  .feedback-panel { padding: 22px; }
+  .feedback-art-caption { left: 12px; right: 12px; }
+}
+@media (max-width: 700px) {
+  .feedback-heading { margin-bottom: 24px; }
+  .feedback-card { grid-template-columns: minmax(0, 1fr); border-radius: 20px; }
+  .feedback-art { min-height: 0; height: 220px; border-radius: 15px 15px 0 0; }
+  .feedback-painting { object-fit: cover; object-position: center 40%; }
+  .feedback-art-label { margin: 12px; font-size: 12px; }
+  .feedback-art-caption { inset: auto 16px 16px; grid-template-columns: auto minmax(0, 1fr); text-align: left; align-items: center; justify-items: start; }
+  .feedback-avatar { width: 56px; height: 56px; }
+  .feedback-panel { padding: 22px 16px; }
+}
+@media (max-width: 420px) {
+  .feedback-actions > .button { flex: 1; }
+}
 .feedback-panel textarea, .feedback-preview textarea { min-height: 140px; font-family: inherit; }
 #feedback-description { min-height: 180px; }
 .feedback-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
