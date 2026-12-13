@@ -1,5 +1,16 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 13/12/2026 — Exam Studio 0.5.0: Trình soạn thảo trực quan, Phông chữ, Tài liệu & UI/UX mới
+
+- **Trình soạn thảo câu hỏi trực quan (Tiptap)**: Thay 6 ô `<textarea>` (*Câu hỏi, 4 Đáp án, Giải thích*) bằng trình soạn thảo WYSIWYG kèm sidebar cố định bên phải (tìm phông chữ, nhập cỡ chữ, kiểu chữ, bảng màu nổi + 5 màu dùng gần nhất, khối code tự highlight, chèn ảnh từ máy, chuyển nhanh sang bảng công thức toán học). Lưu ở `contentVersion: 2` có lọc HTML an toàn và giữ tương thích ngược 100% với đề cũ.
+- **Cấu hình Phông chữ bền vững**: Chọn phông chữ mặc định trong *Cài đặt và dữ liệu*, hỗ trợ thêm font hệ thống hoặc tải file `.ttf/.otf/.woff/.woff2` offline, lưu bền vững qua các bản cập nhật và sao lưu.
+- **Kho Tài liệu môn học (Rust + SQLite + Ổ đĩa)**: Thêm mục **Tài liệu** trên thanh điều hướng dùng chung môn & chủ đề với Ngân hàng; bản desktop lưu file vật lý tại `<Storage>/Library/subjects/<subject-id>/<asset-id>.<ext>` kèm metadata và chống trùng SHA-256 trong SQLite, hỗ trợ mở file bằng ứng dụng mặc định, thùng rác/khôi phục, kéo-thả thêm nhiều file và **Chuẩn bị cho AI** tạo prompt sẵn.
+- **Làm mới UI/UX toàn app**:
+  - Bảng thống nhất cho **Ngân hàng câu hỏi**, **Lịch sử làm bài** (thêm sắp xếp *Mới nhất / Cũ nhất / Điểm*) và **Phân bố theo chủ đề** trong *Tạo đề*.
+  - Nâng cấp toàn bộ dropdown `<select>` sang Custom Dropdown đồng bộ Light/Dark; hiệu ứng mở/đóng mượt mà cho *Đáp án & giải thích* và *Biến câu động*.
+  - Hàng đợi **Last Accessed (LRU)** cho 4 ô chọn môn nhanh và lưới mốc thời gian 3×2 cố định (`15m–120m`, `∞`) không gây nhảy bố cục khi đổi chế độ *Thi thử / Luyện tập*.
+- **Kiểm thử**: Bổ sung bộ unit test local (`npm run test:local` — 22/22 pass) và 5/5 test Rust (gồm SHA-256 và quản lý file tài liệu trên ổ đĩa).
+
 ## 13/12/2026 — Tài liệu và bộ mẫu AI chat
 
 - Thêm [bộ mẫu AI chat](docs/ai-chat/HUONG-DAN.md) gồm prompt, JSON mẫu và hướng dẫn. Cập nhật README cho người xem GitHub và chuyển đặc tả câu hỏi sang tài liệu riêng.

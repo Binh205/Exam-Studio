@@ -1,0 +1,80 @@
+[
+  {
+    "id": "demo-rich-format",
+    "topic": "Định dạng chữ & Màu sắc",
+    "difficulty": "easy",
+    "contentVersion": 2,
+    "question": "<p>Kiểm tra <strong>in đậm</strong>, <em>in nghiêng</em>, <u>gạch chân</u>, <s>gạch ngang</s>, <span style=\"color:#dc2626\">chữ màu đỏ</span> và <mark style=\"background-color:#fef08a\">tô nền vàng</mark>.</p>",
+    "options": [
+      "<p>Hiển thị đầy đủ <strong>định dạng</strong> và <span style=\"color:#16a34a\">màu sắc</span></p>",
+      "<p>Bị mất định dạng HTML</p>",
+      "<p>Chỉ hiển thị chữ thường</p>",
+      "<p>Lỗi khi xem trước</p>"
+    ],
+    "answer": 0,
+    "explanation": "<p>Tất cả định dạng trong <strong>Câu hỏi</strong>, <em>Đáp án</em> và <u>Giải thích</u> đều được giữ nguyên khi lưu và xuất JSON.</p>"
+  },
+  {
+    "id": "demo-code-block",
+    "topic": "Khối code & Inline code",
+    "difficulty": "medium",
+    "contentVersion": 2,
+    "question": "<p>Đoạn mã C++ sau sử dụng con trỏ <code>int *p</code> sẽ cho kết quả gì?</p><pre><code>int a = 10;\nint *p = &amp;a;\n*p += 5;\ncout &lt;&lt; a;</code></pre>",
+    "options": [
+      "<p><code>10</code></p>",
+      "<p><code>15</code></p>",
+      "<p><code>5</code></p>",
+      "<p>Lỗi biên dịch</p>"
+    ],
+    "answer": 1,
+    "explanation": "<p>Vì <code>p</code> trỏ trực tiếp tới địa chỉ của <code>a</code> nên <code>*p += 5</code> làm <code>a</code> tăng từ 10 lên <strong>15</strong>.</p>"
+  },
+  {
+    "id": "demo-math-symbols",
+    "topic": "Công thức & Ký tự toán",
+    "difficulty": "medium",
+    "contentVersion": 2,
+    "question": "<p>Cho phương trình bậc hai \\(ax^{2} + bx + c = 0\\) với \\(\\Delta = b^{2} - 4ac \\ge 0\\). Nghiệm của phương trình là:</p>",
+    "options": [
+      "<p>\\(\\frac{-b \\pm \\sqrt{\\Delta}}{2a}\\)</p>",
+      "<p>\\(\\frac{b \\pm \\sqrt{\\Delta}}{2a}\\)</p>",
+      "<p>\\(\\frac{-b \\pm \\Delta}{2a}\\)</p>",
+      "<p>\\(-\\frac{b}{a}\\)</p>"
+    ],
+    "answer": 0,
+    "explanation": "<p>Công thức nghiệm chuẩn với điều kiện \\(\\Delta \\ge 0\\) và \\(a \\ne 0\\).</p>"
+  },
+  {
+    "id": "demo-list-sub-sup",
+    "topic": "Danh sách & Chỉ số",
+    "difficulty": "easy",
+    "contentVersion": 2,
+    "question": "<p>Các phát biểu nào đúng về nước (H<sub>2</sub>O) và công thức E = mc<sup>2</sup>?</p><ul><li>H<sub>2</sub>O gồm 2 nguyên tử Hydro và 1 nguyên tử Oxy</li><li>E = mc<sup>2</sup> là phương trình tương đương khối lượng – năng lượng</li></ul>",
+    "options": [
+      "<p>Cả hai phát biểu đều đúng</p>",
+      "<p>Chỉ phát biểu 1 đúng</p>",
+      "<p>Chỉ phát biểu 2 đúng</p>",
+      "<p>Cả hai đều sai</p>"
+    ],
+    "answer": 0,
+    "explanation": "<p>Kiểm tra hiển thị <strong>danh sách chấm</strong>, chỉ số dưới <code>sub</code> và số mũ <code>sup</code>.</p>"
+  },
+  {
+    "id": "demo-legacy-compat",
+    "topic": "Tương thích JSON cũ",
+    "difficulty": "hard",
+    "contentVersion": 1,
+    "question": "Câu hỏi định dạng cũ (contentVersion 1) có nhúng code:\n[[code1]]",
+    "options": [
+      "Vẫn hiển thị bình thường",
+      "Bị mất đoạn code",
+      "Không nạp được",
+      "Lỗi ký tự < và >"
+    ],
+    "answer": 0,
+    "codeBlocks": {
+      "code1": "for (int i = 0; i < 3; i++) {\n  console.log(i);\n}"
+    },
+    "explanation": "Khi bấm Sửa câu hỏi này, code cũ sẽ tự động gộp vào trình soạn thảo mới."
+  }
+]

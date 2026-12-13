@@ -82,6 +82,10 @@ struct StoredQuestion {
 }
 
 impl Database {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.0
+    }
+
     pub fn open_source(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;

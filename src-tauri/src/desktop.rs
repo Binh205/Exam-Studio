@@ -155,6 +155,11 @@ impl LocalState {
         }
         let destination = path.join(DATABASE);
         snapshot(self.database()?, &destination)?;
+        let library_src = self.directory.join("Library");
+        let library_dst = path.join("Library");
+        if library_src.exists() {
+            crate::library::copy_dir_recursive(&library_src, &library_dst)?;
+        }
         let mut settings = self.settings.clone();
         settings.data_directory = Some(path.clone());
         match self.save(settings) {

@@ -1,7 +1,8 @@
 import jsep from 'jsep';
 import type { AppData, Attempt, Difficulty, ExamSettings, Question, Rule } from './types';
 import { validExamPreset } from './presets.ts';
-import { codeSlots, contentParts, imageSlots, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
+import { codeSlots, contentParts, imageSlots, isRichHtmlEmpty, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
+import { validateCustomFont } from './fonts.ts';
 
 type Value = number | string | boolean | null | Value[];
 type Scope = Record<string, Value>;
@@ -129,7 +130,7 @@ export function instantiate(question: Question, random = Math.random): Question 
     if (previous) throw new Error(`Câu động sinh ra các đáp án trùng nhau (${previous} và ${label}). Hãy kiểm tra công thức và miền số liệu.`);
     seen.set(option.trim(), label);
   }
-  if (generated.contentVersion) validateQuestionContent(generated);
+  if (generated.contentVersion === 1) validateQuestionContent(generated);
   return generated;
 }
 
@@ -216,7 +217,11 @@ export function normalizeQuestions(input: unknown, sources?: unknown[], inferCon
       explanation: text('explanation', 'Chưa có giải thích trong tài liệu.'),
     };
     if (!safeImage(q.image)) fail('Ảnh cần là URL http/https hoặc Data URI PNG, JPEG, WebP, GIF.');
-    if (item.contentVersion !== undefined && item.contentVersion !== 1) fail('Phiên bản định dạng câu hỏi không được hỗ trợ.');
+    if (item.contentVersion !== undefined && item.contentVersion !== 1 && item.contentVersion !== 2) fail('Phiên bản định dạng câu hỏi không được hỗ trợ.');
+    if (item.contentVersion === 2) {
+      if (isRichHtmlEmpty(q.question)) fail('Nội dung câu hỏi không được để trống.');
+      if (q.options.some(opt => isRichHtmlEmpty(opt))) fail('Tất cả đáp án cần có nội dung.');
+    }
     if (item.codeBlocks !== undefined) {
       if (!item.codeBlocks || typeof item.codeBlocks !== 'object' || Array.isArray(item.codeBlocks)) fail('codeBlocks phải chứa code1 hoặc code2.');
       q.codeBlocks = {};
@@ -235,14 +240,15 @@ export function normalizeQuestions(input: unknown, sources?: unknown[], inferCon
         q.images[slot] = { src: image.src, caption: image.caption ?? '' };
       }
     }
-    if (item.contentVersion === 1 || q.codeBlocks || q.images ||
+    if (item.contentVersion === 2) q.contentVersion = 2;
+    else if (item.contentVersion === 1 || q.codeBlocks || q.images ||
       (inferContentVersion && proseFields(q).some(field => contentParts(field).length))) q.contentVersion = 1;
     if (item.dynamic !== undefined) {
       if (!item.dynamic || !Array.isArray(item.dynamic.vars) || item.dynamic.vars.length > 50 || item.dynamic.vars.some((v: unknown) => typeof v !== 'string')) fail('dynamic.vars cần là mảng tối đa 50 chuỗi khai báo biến.');
       q.dynamic = { vars: item.dynamic.vars.slice() };
       try { instantiate(q, () => 0.5); } catch (error) { fail(`Câu động — ${(error as Error).message}`); }
     }
-    if (q.contentVersion && !q.dynamic?.vars.length) {
+    if (q.contentVersion === 1 && !q.dynamic?.vars.length) {
       try { validateQuestionContent(q); } catch (error) { fail((error as Error).message); }
     }
     return q;
@@ -405,6 +411,8 @@ export function validateBackup(input: unknown): AppData {
   const preferences = data.preferences;
   if (preferences && (typeof preferences.rememberDuration !== 'boolean' || [preferences.examDuration, preferences.practiceDuration].some(value => !Number.isInteger(value) || value < 0 || value > 600))) throw new Error('Cấu hình thời gian trong bản sao lưu không hợp lệ.');
   if (preferences?.theme && !['light', 'dark', 'system'].includes(preferences.theme)) throw new Error('Chế độ hiển thị không hợp lệ.');
+  if (preferences?.fontFamily !== undefined && (typeof preferences.fontFamily !== 'string' || preferences.fontFamily.length > 80)) throw new Error('Phông chữ mặc định không hợp lệ.');
+  if (preferences?.customFonts !== undefined && (!Array.isArray(preferences.customFonts) || !preferences.customFonts.every(validateCustomFont))) throw new Error('Danh sách phông chữ tùy chỉnh không hợp lệ.');
   if (preferences?.confirmQuestionDelete !== undefined && typeof preferences.confirmQuestionDelete !== 'boolean') throw new Error('Cấu hình xác nhận xóa không hợp lệ.');
   if (preferences?.examPresets !== undefined && (!Array.isArray(preferences.examPresets) ||
     !preferences.examPresets.every(preset => validExamPreset(preset) && subjectIds.has(preset.subjectId)) ||

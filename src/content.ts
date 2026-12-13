@@ -112,3 +112,176 @@ export function renderProse(text: string, attachment: (slot: Attachment) => stri
   }
   return html + escapeHtml(text.slice(position));
 }
+
+export function safeImageSource(source: string): boolean {
+  return !source || /^data:image\/(png|jpe?g|webp|gif);base64,[a-z\d+/=\s]+$/i.test(source) || /^https?:\/\//i.test(source);
+}
+
+const allowedRichTags = new Set([
+  'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'mark', 'span',
+  'sub', 'sup', 'code', 'pre', 'ul', 'ol', 'li', 'blockquote', 'img',
+]);
+
+const safeColorValue = /^(#[0-9a-f]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|transparent)$/i;
+const safeFontSizeValue = /^(\d{1,2}(?:\.\d+)?)(px|pt|em|rem|%)$/i;
+const safeFontFamilyValue = /^[a-zA-Z0-9\s,'"-]{1,120}$/;
+
+function sanitizeStyle(rawStyle: string): string {
+  const parts: string[] = [];
+  for (const decl of rawStyle.split(';')) {
+    const colon = decl.indexOf(':');
+    if (colon < 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const value = decl.slice(colon + 1).trim();
+    if (!value || /url\s*\(|expression\s*\(|javascript:/i.test(value)) continue;
+    if ((prop === 'color' || prop === 'background-color') && safeColorValue.test(value)) {
+      parts.push(`${prop}:${value}`);
+    } else if (prop === 'font-size' && safeFontSizeValue.test(value)) {
+      const size = parseFloat(value);
+      if (size >= 8 && size <= 72) parts.push(`font-size:${value}`);
+    } else if (prop === 'font-family' && safeFontFamilyValue.test(value)) {
+      parts.push(`font-family:${value}`);
+    }
+  }
+  return parts.join(';');
+}
+
+function renderInlineMathInText(text: string): string {
+  const mathRegex = /\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g;
+  let html = '';
+  let position = 0;
+  for (const match of text.matchAll(mathRegex)) {
+    html += escapeHtml(text.slice(position, match.index));
+    try { html += mathMarkup(match[1] ?? match[2], match[2] !== undefined); }
+    catch { html += escapeHtml(match[0]); }
+    position = match.index + match[0].length;
+  }
+  return html + escapeHtml(text.slice(position));
+}
+
+export interface RichRenderOptions {
+  highlightCode?: (code: string) => string;
+  controls?: boolean;
+  copyButtonHtml?: string;
+}
+
+export function renderRichHtml(html: string, options: RichRenderOptions = {}): string {
+  if (!html) return '';
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(plainTextFromHtml(html));
+  }
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+
+  function serialize(node: Node, insideCode: boolean): string {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent ?? '';
+      return insideCode ? escapeHtml(text) : renderInlineMathInText(text);
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed') return '';
+
+    if (tag === 'pre') {
+      const codeText = el.textContent ?? '';
+      const highlighted = options.highlightCode ? options.highlightCode(codeText) : escapeHtml(codeText);
+      if (options.controls) {
+        const copyBtn = options.copyButtonHtml ?? '';
+        return `<span class="code-block"><span class="code-header"><span>Code</span>${copyBtn}</span><code class="code-source">${highlighted}</code></span>`;
+      }
+      return `<pre class="rich-code-block"><code>${highlighted}</code></pre>`;
+    }
+
+    if (tag === 'img') {
+      const src = (el.getAttribute('src') ?? '').trim();
+      if (!src || !safeImageSource(src)) return '';
+      const alt = el.getAttribute('alt') ?? '';
+      const imgTag = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
+      if (options.controls) {
+        return `<span class="embedded-image"><button type="button" class="image-button" data-action="image" data-src="${escapeHtml(src)}" data-caption="${escapeHtml(alt)}" aria-label="Phóng to ảnh câu hỏi">${imgTag}</button>${alt ? `<span class="image-caption">${escapeHtml(alt)}</span>` : ''}</span>`;
+      }
+      return `<span class="embedded-image">${imgTag}${alt ? `<span class="image-caption">${escapeHtml(alt)}</span>` : ''}</span>`;
+    }
+
+    const inner = [...el.childNodes].map(child => serialize(child, insideCode || tag === 'code')).join('');
+    if (!allowedRichTags.has(tag)) return inner;
+    if (tag === 'br') return '<br>';
+
+    const attrs: string[] = [];
+    if (tag === 'span' || tag === 'mark') {
+      const style = sanitizeStyle(el.getAttribute('style') ?? '');
+      if (style) attrs.push(`style="${escapeHtml(style)}"`);
+    }
+    const attrStr = attrs.length ? ` ${attrs.join(' ')}` : '';
+    return `<${tag}${attrStr}>${inner}</${tag}>`;
+  }
+
+  return [...doc.body.childNodes].map(node => serialize(node, false)).join('');
+}
+
+export function plainTextFromHtml(html: string): string {
+  if (!html) return '';
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return (doc.body.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
+  return html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+export function isRichHtmlEmpty(html: string): boolean {
+  if (!html) return true;
+  if (/<img\b/i.test(html)) return false;
+  return !plainTextFromHtml(html);
+}
+
+function plainTextToParagraphs(text: string): string {
+  if (!text) return '';
+  return text.split(/\r?\n/).map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
+}
+
+function legacyAttachmentHtml(question: Question, slot: Attachment): string {
+  if (slot === 'code1' || slot === 'code2') {
+    const code = questionCode(question)[slot];
+    return code ? `<pre><code>${escapeHtml(code)}</code></pre>` : '';
+  }
+  const img = questionImages(question)[slot];
+  return img?.src ? `<p><img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.caption || '')}"></p>` : '';
+}
+
+function legacyFieldToHtml(question: Question, text: string, used: Set<Attachment>): string {
+  if (!text) return '';
+  if (question.contentVersion === 2) return text;
+  if (!question.contentVersion) return plainTextToParagraphs(text);
+  const markers = /\\(\[\[(?:code|image)[12]\]\])|\[\[((?:code|image)[12])\]\]/g;
+  let result = '';
+  let pos = 0;
+  for (const match of text.matchAll(markers)) {
+    const chunk = text.slice(pos, match.index);
+    if (chunk) result += plainTextToParagraphs(chunk);
+    if (match[1]) {
+      result += `<p>${escapeHtml(match[1])}</p>`;
+    } else if (match[2]) {
+      const slot = match[2] as Attachment;
+      used.add(slot);
+      result += legacyAttachmentHtml(question, slot);
+    }
+    pos = match.index + match[0].length;
+  }
+  const tail = text.slice(pos);
+  if (tail) result += plainTextToParagraphs(tail);
+  return result;
+}
+
+export function legacyQuestionToEditorFields(question: Question): { question: string; options: string[]; explanation: string } {
+  if (question.contentVersion === 2) {
+    return { question: question.question, options: [...question.options], explanation: question.explanation };
+  }
+  const used = new Set<Attachment>();
+  let qHtml = legacyFieldToHtml(question, question.question, used);
+  const options = question.options.map(opt => legacyFieldToHtml(question, opt, used));
+  const explanation = legacyFieldToHtml(question, question.explanation, used);
+  for (const slot of [...codeSlots, ...imageSlots]) {
+    if (!used.has(slot)) qHtml += legacyAttachmentHtml(question, slot);
+  }
+  return { question: qHtml, options, explanation };
+}

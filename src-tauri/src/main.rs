@@ -2,6 +2,7 @@
 
 mod database;
 mod desktop;
+mod library;
 mod updates;
 
 use std::{path::PathBuf, sync::Mutex};
@@ -36,6 +37,99 @@ fn write_workspace(
     workspace: Workspace,
 ) -> Result<bool, String> {
     desktop.with_database(|database| database.write(revision, &workspace))
+}
+
+#[tauri::command]
+fn library_list_documents(desktop: State<'_, Desktop>) -> Result<Vec<library::DocumentRecord>, String> {
+    desktop.with_database(|database| database.list_documents())
+}
+
+#[tauri::command]
+fn library_add_document(
+    desktop: State<'_, Desktop>,
+    input: library::AddDocumentInput,
+) -> Result<library::AddDocumentResult, String> {
+    let mut local = desktop.local.lock().map_err(|error| error.to_string())?;
+    let dir = local.directory.clone();
+    let database = local.database().map_err(|error| error.to_string())?;
+    database
+        .add_document(&dir, input)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn library_update_document(
+    desktop: State<'_, Desktop>,
+    doc: library::DocumentRecord,
+) -> Result<(), String> {
+    desktop.with_database(|database| database.update_document(&doc))
+}
+
+#[tauri::command]
+fn library_trash_documents(
+    desktop: State<'_, Desktop>,
+    ids: Vec<String>,
+    subject_name: Option<String>,
+) -> Result<(), String> {
+    desktop.with_database(|database| database.trash_documents(&ids, subject_name.as_deref()))
+}
+
+#[tauri::command]
+fn library_restore_documents(
+    desktop: State<'_, Desktop>,
+    ids: Vec<String>,
+    fallback_subject_id: Option<String>,
+) -> Result<(), String> {
+    desktop.with_database(|database| database.restore_documents(&ids, fallback_subject_id.as_deref()))
+}
+
+#[tauri::command]
+fn library_delete_documents_forever(
+    desktop: State<'_, Desktop>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    let mut local = desktop.local.lock().map_err(|error| error.to_string())?;
+    let dir = local.directory.clone();
+    let database = local.database().map_err(|error| error.to_string())?;
+    database
+        .delete_documents_forever(&dir, &ids)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn library_open_document(
+    app: tauri::AppHandle,
+    desktop: State<'_, Desktop>,
+    id: String,
+) -> Result<(), String> {
+    let mut local = desktop.local.lock().map_err(|error| error.to_string())?;
+    let dir = local.directory.clone();
+    let database = local.database().map_err(|error| error.to_string())?;
+    let path = database
+        .document_full_path(&dir, &id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Không tìm thấy tài liệu trong kho dữ liệu.".to_string())?;
+    if !path.exists() {
+        return Err("File tài liệu không còn tồn tại trên ổ đĩa.".into());
+    }
+    app.opener()
+        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn library_read_document_bytes(
+    desktop: State<'_, Desktop>,
+    id: String,
+) -> Result<Vec<u8>, String> {
+    let mut local = desktop.local.lock().map_err(|error| error.to_string())?;
+    let dir = local.directory.clone();
+    let database = local.database().map_err(|error| error.to_string())?;
+    let path = database
+        .document_full_path(&dir, &id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Không tìm thấy tài liệu trong kho dữ liệu.".to_string())?;
+    std::fs::read(&path).map_err(|error| format!("Không đọc được file tài liệu: {error}"))
 }
 
 #[tauri::command]
@@ -188,6 +282,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_workspace,
             write_workspace,
+            library_list_documents,
+            library_add_document,
+            library_update_document,
+            library_trash_documents,
+            library_restore_documents,
+            library_delete_documents_forever,
+            library_open_document,
+            library_read_document_bytes,
             open_data_folder,
             open_feedback,
             desktop_settings,

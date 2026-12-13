@@ -30,3 +30,10 @@ Danh sách việc còn mở. Kết quả đã hoàn thành được ghi trong [C
 - [ ] Đánh giá trình xem PDF, OCR và tìm kiếm toàn văn sau khi thư viện hoạt động ổn định.
 
 Chi tiết trong [thiết kế Thư viện và AI chat](docs/DOCUMENT_LIBRARY_AND_AI_PLAN.md).
+
+## Ý tưởng đã cân nhắc (tạm không làm)
+
+Các ý tưởng khả thi về mặt kỹ thuật nhưng chưa phù hợp với trải nghiệm gọn gàng hiện tại nên tạm không triển khai:
+
+- **Lọc khoảng thời gian (*Mọi lúc / 7 / 30 / 90 ngày*) trong Lịch sử làm bài**: Có thể làm dễ dàng, nhưng trùng lặp với bộ lọc khoảng thời gian trên Dashboard và làm thanh công cụ Lịch sử bị rối; tạm giữ gọn với lọc *Môn học*, *Chế độ* và *Sắp xếp*.
+- **Chip lọc nhanh *"Có câu sai"* trong Lịch sử làm bài**: Không thực sự tự nhiên trong ngữ cảnh xem lịch sử tổng quan (người dùng vẫn có thể luyện lại câu sai trực tiếp trong trang xem lại bài).

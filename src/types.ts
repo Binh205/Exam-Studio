@@ -2,6 +2,13 @@ export type Difficulty = 'easy' | 'medium' | 'hard';
 export type CodeSlot = 'code1' | 'code2';
 export type ImageSlot = 'image1' | 'image2';
 export interface QuestionImage { src: string; caption: string }
+export interface CustomFont {
+  id: string;
+  name: string;
+  family: string;
+  source: 'system' | 'file';
+  dataUrl?: string;
+}
 export interface Question {
   storageKey?: string;
   id: string;
@@ -13,7 +20,7 @@ export interface Question {
   code: string;
   image: string;
   imageCaption: string;
-  contentVersion?: 1;
+  contentVersion?: 1 | 2;
   codeBlocks?: Partial<Record<CodeSlot, string>>;
   images?: Partial<Record<ImageSlot, QuestionImage>>;
   explanation: string;
@@ -53,7 +60,16 @@ export interface Attempt {
   current: number;
 }
 export interface AppData {
-  preferences?: { rememberDuration: boolean; examDuration: number; practiceDuration: number; confirmQuestionDelete?: boolean; theme?: 'light' | 'dark' | 'system'; examPresets?: ExamPreset[] };
+  preferences?: {
+    rememberDuration: boolean;
+    examDuration: number;
+    practiceDuration: number;
+    confirmQuestionDelete?: boolean;
+    theme?: 'light' | 'dark' | 'system';
+    fontFamily?: string;
+    customFonts?: CustomFont[];
+    examPresets?: ExamPreset[];
+  };
   version: 1;
   revision: number;
   subjects: Subject[];
