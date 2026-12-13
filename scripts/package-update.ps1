@@ -28,6 +28,9 @@ try {
     $env:TAURI_SIGNING_PRIVATE_KEY = $keyFile
   }
 
+  & cargo update --workspace --offline --manifest-path 'src-tauri/Cargo.toml'
+  if ($LASTEXITCODE -ne 0) { throw "Cargo lock sync failed with exit code $LASTEXITCODE." }
+
   $localTauri = Join-Path $project 'node_modules\.bin\tauri.cmd'
   if (Test-Path -LiteralPath $localTauri) {
     & $localTauri build --bundles nsis --ci --config 'src-tauri/tauri.release.conf.json' -- --locked

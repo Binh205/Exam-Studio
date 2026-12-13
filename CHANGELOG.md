@@ -1,5 +1,12 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 13/12/2026 — Exam Studio 0.5.1: Biểu đồ Tiến độ tương tác & Banner Light/Dark
+
+- **Biểu đồ Tiến độ điểm trên Dashboard**: Nâng cấp bảng màu phân biệt rõ 6 môn, hiệu ứng nổi bật đường line đang trỏ & làm mờ (blur) các môn còn lại, kèm thẻ tooltip nổi chi tiết (tên môn, chế độ *Thi thử / Luyện tập*, điểm, số câu sai/đúng/trống, thời gian & thời lượng).
+- **Banner logo Sáng/Tối trên Desktop**: Dùng trực tiếp `light-mode-logo.png` và `dark-mode-logo.png` cho cả bản Desktop thay vì icon + chữ.
+- **Tinh chỉnh trang Góp ý**: Bổ sung dấu ngoặc kép cho dòng chữ trích dẫn.
+- **Tự động đồng bộ `Cargo.lock`**: `scripts/package-update.ps1` tự đồng bộ `Cargo.lock` khi nâng phiên bản.
+
 ## 13/12/2026 — Exam Studio 0.5.0: Trình soạn thảo trực quan, Phông chữ, Tài liệu & UI/UX mới
 
 - **Trình soạn thảo câu hỏi trực quan (Tiptap)**: Thay 6 ô `<textarea>` (*Câu hỏi, 4 Đáp án, Giải thích*) bằng trình soạn thảo WYSIWYG kèm sidebar cố định bên phải (tìm phông chữ, nhập cỡ chữ, kiểu chữ, bảng màu nổi + 5 màu dùng gần nhất, khối code tự highlight, chèn ảnh từ máy, chuyển nhanh sang bảng công thức toán học). Lưu ở `contentVersion: 2` có lọc HTML an toàn và giữ tương thích ngược 100% với đề cũ.

@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Exam Studio",
   "identifier": "com.examstudio.app",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -11,16 +11,18 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{
-      "label": "main",
-      "create": false,
-      "title": "Exam Studio",
-      "width": 1240,
-      "height": 860,
-      "minWidth": 370,
-      "minHeight": 550,
-      "dragDropEnabled": false
-    }],
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Exam Studio",
+        "width": 1240,
+        "height": 860,
+        "minWidth": 370,
+        "minHeight": 550,
+        "dragDropEnabled": false
+      }
+    ],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob: https: http:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'",
       "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:5173; img-src 'self' data: blob: https: http:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
@@ -28,17 +30,28 @@
   },
   "bundle": {
     "active": true,
-    "icon": ["icons/icon.ico", "icons/icon.png", "icons/icon.icns"],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
     "windows": {
-      "nsis": { "installMode": "currentUser", "template": "windows/installer.nsi" }
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "windows/installer.nsi"
+      }
     }
   },
   "plugins": {
     "updater": {
-      "endpoints": ["https://github.com/Binh205/Exam-Studio/releases/latest/download/latest.json"],
+      "endpoints": [
+        "https://github.com/Binh205/Exam-Studio/releases/latest/download/latest.json"
+      ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU1NUQ4MDU4QTQwQjAxMzEKUldReEFRdWtXSUJkNVo4cWhjVktGeWRlVVhxVi96QlZPWmttV2RsUk5BREZmNzBCSFdZWUNjU2MK",
       "requireSignedVersion": true,
-      "windows": { "installMode": "passive" }
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
