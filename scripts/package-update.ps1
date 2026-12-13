@@ -28,7 +28,12 @@ try {
     $env:TAURI_SIGNING_PRIVATE_KEY = $keyFile
   }
 
-  & cargo tauri build --bundles nsis --ci --config 'src-tauri/tauri.release.conf.json' -- --locked
+  $localTauri = Join-Path $project 'node_modules\.bin\tauri.cmd'
+  if (Test-Path -LiteralPath $localTauri) {
+    & $localTauri build --bundles nsis --ci --config 'src-tauri/tauri.release.conf.json' -- --locked
+  } else {
+    & cargo tauri build --bundles nsis --ci --config 'src-tauri/tauri.release.conf.json' -- --locked
+  }
   if ($LASTEXITCODE -ne 0) { throw "Tauri bundle failed with exit code $LASTEXITCODE." }
 
   $target = (& cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
