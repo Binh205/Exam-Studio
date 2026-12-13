@@ -287,9 +287,8 @@ function render() {
     <a class="skip-link" href="#main">Đến nội dung</a>
     <header class="app-header"><div class="header-inner">
       <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Trang chủ">
-        ${desktop ? `<img class="logo-desktop" src="${import.meta.env.BASE_URL}logo-desktop.png" alt=""><span>Exam Studio</span>` : `
         <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
-        <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">`}
+        <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">
       </a>
       ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
       <div class="header-actions">${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
@@ -303,7 +302,100 @@ function render() {
   }
   root.querySelector('details.palette-details')?.toggleAttribute('open', paletteOpen);
   enhanceSelects(root);
+  bindScoreChartInteractions();
   updateClock();
+}
+
+function bindScoreChartInteractions() {
+  const wrap = root.querySelector<HTMLElement>('.dashboard-chart-wrap');
+  if (!wrap) return;
+  const tooltip = wrap.querySelector<HTMLElement>('.chart-tooltip')!;
+
+  function setFocusSeries(seriesId: string | null) {
+    wrap!.classList.toggle('has-focus', seriesId !== null);
+    wrap!.querySelectorAll<Element>('[data-series]').forEach(el => {
+      el.classList.toggle('is-focused', seriesId !== null && el.getAttribute('data-series') === seriesId);
+    });
+  }
+
+  function showTooltip(point: HTMLElement) {
+    const subject = point.dataset.tipSubject ?? '';
+    const mode = point.dataset.tipMode ?? '';
+    const score = point.dataset.tipScore ?? '';
+    const wrong = Number(point.dataset.tipWrong ?? '0');
+    const blank = Number(point.dataset.tipBlank ?? '0');
+    const correct = point.dataset.tipCorrect ?? '0';
+    const total = point.dataset.tipTotal ?? '0';
+    const when = point.dataset.tipDate ?? '';
+    const dur = point.dataset.tipDuration ?? '';
+    const seriesClass = [...point.classList].find(c => c.startsWith('series-')) ?? 'series-0';
+
+    tooltip.innerHTML = `
+      <div class="chart-tip-head">
+        <span class="chart-tip-dot ${seriesClass}"></span>
+        <strong class="chart-tip-subject">${esc(subject)}</strong>
+        <span class="chart-tip-mode">${esc(mode)}</span>
+      </div>
+      <div class="chart-tip-score"><strong>${esc(score)}</strong><span>/ 10 điểm</span></div>
+      <div class="chart-tip-stats">
+        <span class="${wrong > 0 ? 'tip-wrong' : 'tip-ok'}">${wrong} câu sai</span>
+        <span>· ${esc(correct)}/${esc(total)} đúng${blank > 0 ? ` · ${blank} trống` : ''}</span>
+      </div>
+      <div class="chart-tip-time">${esc(when)} · Thời lượng ${esc(dur)}</div>
+    `;
+    tooltip.style.visibility = 'hidden';
+    tooltip.hidden = false;
+    const rect = point.getBoundingClientRect();
+    const tw = tooltip.offsetWidth || 230;
+    const th = tooltip.offsetHeight || 96;
+    const pad = 10;
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(pad, Math.min(left, window.innerWidth - tw - pad));
+    let top = rect.top - th - 12;
+    if (top < pad) top = rect.bottom + 12;
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+    tooltip.style.visibility = '';
+  }
+
+  function hideTooltip() {
+    tooltip.hidden = true;
+  }
+
+  wrap.addEventListener('mouseover', event => {
+    const target = event.target as Element | null;
+    const point = target?.closest<HTMLElement>('.dashboard-point');
+    if (point) {
+      setFocusSeries(point.dataset.series ?? null);
+      showTooltip(point);
+      return;
+    }
+    const seriesEl = target?.closest<Element>('[data-series]');
+    if (seriesEl) {
+      setFocusSeries(seriesEl.getAttribute('data-series'));
+      hideTooltip();
+    }
+  });
+
+  wrap.addEventListener('mouseleave', () => {
+    setFocusSeries(null);
+    hideTooltip();
+  });
+
+  wrap.addEventListener('focusin', event => {
+    const point = (event.target as Element | null)?.closest<HTMLElement>('.dashboard-point');
+    if (point) {
+      setFocusSeries(point.dataset.series ?? null);
+      showTooltip(point);
+    }
+  });
+
+  wrap.addEventListener('focusout', event => {
+    if (!wrap.contains(event.relatedTarget as Node | null)) {
+      setFocusSeries(null);
+      hideTooltip();
+    }
+  });
 }
 
 function pageHeading(title: string, subtitle: string, actions = ''): string {
@@ -337,7 +429,7 @@ function feedbackView(): string {
         <img class="feedback-painting" src="${import.meta.env.BASE_URL}feedback/starrynight.png" alt="Bức tranh rồng giữa bầu trời đêm đầy sao" width="828" height="663">
         <div class="feedback-art-caption">
           <img class="feedback-avatar" src="${import.meta.env.BASE_URL}feedback/Levianeer.png" alt="" width="1200" height="1200">
-          <p>Raidnity<br>Ăn coi nồi, ngồi coi phim</p>
+          <p>Raidnity<br>"Ăn coi nồi, ngồi coi phim"</p>
         </div>
       </aside>
       <section class="feedback-panel" aria-label="Soạn góp ý">
@@ -792,16 +884,20 @@ function scoreChart(results: Result[], subjectNames: Map<string, string>): strin
     const group = series.get(key) ?? { label: `${subject} · ${modeName(attempt.mode)}`, index: series.size, points: [] };
     group.points.push(`${x},${y(score)}`);
     series.set(key, group);
-    const label = `${group.label} · ${date(time)} · ${scoreText(score)}/10 · ${correct}/${attempt.questions.length} đúng · ${duration(time - attempt.startedAt)}`;
-    return `<button type="button" class="dashboard-point series-${group.index % 6}" style="left:${x / width * 100}%;top:${y(score)}px" data-action="review" data-id="${esc(attempt.id)}" aria-label="${esc('Xem bài: ' + label)}" title="${esc(label)}"></button>`;
+    const summary = stats(attempt);
+    const label = `${group.label} · ${date(time)} · ${scoreText(score)}/10 · ${summary.wrong} câu sai`;
+    return `<button type="button" class="dashboard-point series-${group.index % 6}" style="left:${x / width * 100}%;top:${y(score)}px" data-action="review" data-id="${esc(attempt.id)}" data-series="${group.index}" data-tip-subject="${esc(subject)}" data-tip-mode="${esc(modeName(attempt.mode))}" data-tip-score="${scoreText(score)}" data-tip-wrong="${summary.wrong}" data-tip-blank="${summary.blank}" data-tip-correct="${correct}" data-tip-total="${attempt.questions.length}" data-tip-date="${esc(date(time))}" data-tip-duration="${esc(duration(time - attempt.startedAt))}" aria-label="${esc('Xem bài: ' + label)}"></button>`;
   });
-  return `<div class="dashboard-chart-scroll"><div class="dashboard-chart" style="min-width:${width}px">
+  return `<div class="dashboard-chart-wrap"><div class="dashboard-chart-scroll"><div class="dashboard-chart" style="min-width:${width}px">
     <svg width="100%" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
       ${[0, 2, 4, 6, 8, 10].map(tick => `<line x1="32" x2="${width - 26}" y1="${y(tick)}" y2="${y(tick)}"/><text x="20" y="${y(tick) + 4}" text-anchor="end">${tick}</text>`).join('')}
-      ${[...series.values()].map(group => `<polyline class="series-${group.index % 6}" points="${group.points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join('')}
+      ${[...series.values()].map(group => `<g class="chart-series series-${group.index % 6}" data-series="${group.index}">
+        <polyline class="chart-line" points="${group.points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+        <polyline class="chart-hit-line" points="${group.points.join(' ')}" fill="none" stroke="transparent" stroke-width="16" vector-effect="non-scaling-stroke"/>
+      </g>`).join('')}
     </svg>${points.join('')}
     <div class="dashboard-dates"><span>${shortDate(results[0].time)}</span>${span ? `<span>${shortDate(results.at(-1)!.time)}</span>` : ''}</div>
-  </div></div><ul class="dashboard-legend">${[...series.values()].map(group => `<li><i class="series-${group.index % 6}"></i>${esc(group.label)}</li>`).join('')}</ul>`;
+  </div></div><ul class="dashboard-legend">${[...series.values()].map(group => `<li class="dashboard-legend-item" data-series="${group.index}"><i class="series-${group.index % 6}"></i><span>${esc(group.label)}</span></li>`).join('')}</ul><div class="chart-tooltip" hidden role="tooltip"></div></div>`;
 }
 
 function topicResultsPanel(results: Result[], subjectNames: Map<string, string>): string {

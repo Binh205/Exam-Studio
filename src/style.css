@@ -324,12 +324,18 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
 .dashboard-point { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; display: grid; place-items: center; }
 .dashboard-point::before { content: ''; width: 11px; height: 11px; border-radius: 50%; background: currentColor; border: 2px solid var(--surface); }
 .dashboard-point:is(:hover, :focus-visible)::before { width: 16px; height: 16px; }
-.series-0 { color: var(--accent); }
-.series-1 { color: var(--green); }
-.series-2 { color: var(--red); }
-.series-3 { color: #a16207; }
-.series-4 { color: #a855f7; }
-.series-5 { color: #0891b2; }
+.series-0 { color: #006b63; }
+.series-1 { color: #2563eb; }
+.series-2 { color: #ea580c; }
+.series-3 { color: #9333ea; }
+.series-4 { color: #e11d48; }
+.series-5 { color: #ca8a04; }
+:root[data-theme='dark'] .series-0 { color: #2dd4bf; }
+:root[data-theme='dark'] .series-1 { color: #60a5fa; }
+:root[data-theme='dark'] .series-2 { color: #fb923c; }
+:root[data-theme='dark'] .series-3 { color: #c084fc; }
+:root[data-theme='dark'] .series-4 { color: #fb7185; }
+:root[data-theme='dark'] .series-5 { color: #facc15; }
 .dashboard-dates { display: flex; justify-content: space-between; padding: 0 26px 8px 32px; color: var(--muted); font-size: 12px; }
 .dashboard-legend, .dashboard-topics, .dashboard-recent { list-style: none; margin: 0; padding: 0; }
 .dashboard-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; margin-top: 12px; }
@@ -1009,6 +1015,34 @@ button.issue-title:hover strong { text-decoration: underline; }
   .lib-row { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px 10px; padding: 12px 14px; }
   .lib-cell-topics, .lib-size, .lib-date { grid-column: 2; justify-content: flex-start; text-align: left; }
 }
+
+/* Interactive Score Chart Spotlight & Tooltip */
+.dashboard-chart-wrap { position: relative; }
+.chart-series, .dashboard-point, .dashboard-legend-item { transition: opacity 180ms ease, filter 180ms ease, transform 180ms ease; }
+.chart-series .chart-line { transition: stroke-width 180ms ease; }
+.chart-series .chart-hit-line { pointer-events: stroke; cursor: pointer; }
+.dashboard-legend-item { cursor: pointer; padding: 3px 8px; border-radius: 999px; transition: opacity 180ms ease, background-color 150ms ease; }
+.dashboard-legend-item:hover { background: var(--soft); }
+
+.dashboard-chart-wrap.has-focus .chart-series:not(.is-focused) { opacity: 0.18; filter: blur(1.2px); }
+.dashboard-chart-wrap.has-focus .dashboard-point:not(.is-focused) { opacity: 0.18; filter: blur(1px); }
+.dashboard-chart-wrap.has-focus .dashboard-legend-item:not(.is-focused) { opacity: 0.35; }
+.dashboard-chart-wrap.has-focus .chart-series.is-focused .chart-line { stroke-width: 3.6; }
+.dashboard-chart-wrap.has-focus .dashboard-legend-item.is-focused { background: var(--soft); font-weight: 600; }
+
+.chart-tooltip { position: fixed; z-index: 90; pointer-events: none; min-width: 220px; max-width: 290px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-strong); box-shadow: 0 12px 28px rgba(16, 34, 58, 0.22); display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text); animation: cs-pop 140ms cubic-bezier(.22, 1, .36, 1); }
+.chart-tooltip[hidden] { display: none; }
+.chart-tip-head { display: flex; align-items: center; gap: 6px; }
+.chart-tip-dot { width: 9px; height: 9px; border-radius: 999px; background: currentColor; flex-shrink: 0; }
+.chart-tip-subject { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.chart-tip-mode { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--soft); color: var(--muted); flex-shrink: 0; }
+.chart-tip-score { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+.chart-tip-score strong { font-size: 18px; font-weight: 700; color: var(--text); }
+.chart-tip-score span { font-size: 12px; color: var(--muted); }
+.chart-tip-stats { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.tip-wrong { color: var(--red); font-weight: 600; }
+.tip-ok { color: var(--green); font-weight: 600; }
+.chart-tip-time { font-size: 11.5px; color: var(--muted); padding-top: 4px; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
