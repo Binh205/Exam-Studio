@@ -395,7 +395,7 @@ export function mountMindMapViewer(params: {
       }
       if (!from) {
         const parentId = edge.key.split('->')[0];
-        const anchor = lastNodeRects.get(parentId) ?? findNearestVisibleAncestorRect(parentId, nextNodeMap);
+        const anchor = lastNodeRects.get(parentId) ?? nextNodeMap.get(parentId) ?? findNearestVisibleAncestorRect(parentId, nextNodeMap);
         const ax = anchor.x + anchor.width;
         const ay = anchor.y + anchor.height / 2;
         from = { ...edge, x1: ax, y1: ay, x2: ax, y2: ay, opacity: 0 };
@@ -413,7 +413,7 @@ export function mountMindMapViewer(params: {
         continue;
       }
       const parentId = key.split('->')[0];
-      const anchor = findNearestVisibleAncestorRect(parentId, nextNodeMap);
+      const anchor = nextNodeMap.get(parentId) ?? findNearestVisibleAncestorRect(parentId, nextNodeMap);
       const ax = anchor.x + anchor.width;
       const ay = anchor.y + anchor.height / 2;
       tweens.push({

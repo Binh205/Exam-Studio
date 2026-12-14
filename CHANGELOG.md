@@ -1,5 +1,9 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 15/12/2026 — Exam Studio 0.5.7: Sửa hướng thu gọn đường nối trong Sơ đồ cây (Mind Map)
+
+- **Sửa lỗi animation thu gọn nhánh Mind Map**: Khi thu gọn nhánh con của một nút (ví dụ nút `2.2`), kiểm tra trực tiếp tọa độ nút cha trong `nextNodeMap` trước khi leo lên nút tổ tiên, đảm bảo toàn bộ đường nối Bezier và nút con rút chính xác về đúng nút cha thay vì bị rút nhầm về nút ông nội.
+
 ## 15/12/2026 — Exam Studio 0.5.6: Không gian xem & sửa Tài liệu (Document Dialog), Tiptap Table & Sửa giật câu `[code]`
 
 - **Không gian xem & chỉnh sửa Tài liệu ngay trong app (Document Dialog)**:
