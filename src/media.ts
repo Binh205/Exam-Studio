@@ -283,6 +283,7 @@ export interface ImportMediaOptions {
   baseDir?: string;
   zipFiles?: Map<string, Uint8Array>;
   zipJsonDir?: string;
+  onProgress?: (done: number, total: number, source: string) => void;
 }
 
 export async function importImageSource(source: string, options: ImportMediaOptions = {}): Promise<string> {
@@ -361,8 +362,37 @@ export async function localizeImportPayloadImages(
 
   const cloned = structuredClone(parsed);
   const targetItems = Array.isArray(cloned) ? cloned : (cloned as { questions: unknown[] }).questions;
+  const uniqueSources = new Set<string>();
+  const collect = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const t = raw.trim();
+    if (t && !isMediaUri(t) && !DATA_IMAGE_RE.test(t)) uniqueSources.add(t);
+  };
+  for (const entry of targetItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const q = entry as Record<string, unknown>;
+    collect(q.image);
+    if (q.images && typeof q.images === 'object' && !Array.isArray(q.images)) {
+      const imgs = q.images as Record<string, { src?: unknown }>;
+      collect(imgs.image1?.src);
+      collect(imgs.image2?.src);
+    }
+    if (typeof q.question === 'string' && q.question.includes('<img')) extractHtmlImgSrcs(q.question).forEach(collect);
+    if (typeof q.explanation === 'string' && q.explanation.includes('<img')) extractHtmlImgSrcs(q.explanation).forEach(collect);
+    if (Array.isArray(q.options)) {
+      for (const opt of q.options) {
+        if (typeof opt === 'string' && opt.includes('<img')) extractHtmlImgSrcs(opt).forEach(collect);
+        else if (opt && typeof opt === 'object' && typeof (opt as { text?: unknown }).text === 'string' && (opt as { text: string }).text.includes('<img')) {
+          extractHtmlImgSrcs((opt as { text: string }).text).forEach(collect);
+        }
+      }
+    }
+  }
+
+  const totalUnique = uniqueSources.size;
   const resolvedCache = new Map<string, string>();
   let importedCount = 0;
+  let processedCount = 0;
 
   const resolveOne = async (raw: string): Promise<string> => {
     const trimmed = raw.trim();
@@ -371,7 +401,9 @@ export async function localizeImportPayloadImages(
     if (hit !== undefined) return hit;
     const next = await importImageSource(trimmed, options);
     resolvedCache.set(trimmed, next);
+    processedCount++;
     if (next !== trimmed && isMediaUri(next)) importedCount++;
+    options.onProgress?.(processedCount, totalUnique, trimmed);
     return next;
   };
 

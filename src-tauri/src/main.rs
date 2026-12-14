@@ -366,6 +366,34 @@ fn media_read_bytes(desktop: State<'_, Desktop>, name: String) -> Result<Vec<u8>
     media::read_image_bytes(&dir, &name)
 }
 
+#[tauri::command]
+fn append_error_log(
+    desktop: State<'_, Desktop>,
+    scope: String,
+    message: String,
+) -> Result<String, String> {
+    use std::io::Write;
+    let dir = desktop
+        .local
+        .lock()
+        .map_err(|error| error.to_string())?
+        .directory
+        .clone();
+    let log_path = dir.join("exam-studio-error.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| e.to_string())?;
+    let line = format!("[{ts}] [{scope}] {}\n", message.replace('\n', " "));
+    file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(log_path.to_string_lossy().into_owned())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -421,6 +449,7 @@ fn main() {
             media_import_local,
             media_import_url,
             media_read_bytes,
+            append_error_log,
             open_data_folder,
             open_feedback,
             desktop_settings,

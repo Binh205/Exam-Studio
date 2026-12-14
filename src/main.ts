@@ -1416,7 +1416,26 @@ function importDialog() {
   importIssueFile = null;
   importedMediaCount = 0;
   pendingImportFiles = [];
-  showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn một hoặc nhiều file JSON / gói ZIP (hoặc kéo thả vào đây) hoặc dán nội dung. Ảnh đính kèm từ URL mạng, file máy hoặc trong ZIP sẽ tự động lưu vào kho dữ liệu.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON / ZIP`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Hỗ trợ nhiều file .json &amp; .zip</span></div><div id="import-file-list" class="import-file-list" hidden></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
+  showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn một hoặc nhiều file JSON / gói ZIP (hoặc kéo thả vào đây) hoặc dán nội dung. Ảnh đính kèm từ URL mạng, file máy hoặc trong ZIP sẽ tự động lưu vào kho dữ liệu.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON / ZIP`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Hỗ trợ nhiều file .json &amp; .zip</span></div><div id="import-progress" class="import-progress" hidden role="status" aria-live="polite"></div><div id="import-file-list" class="import-file-list" hidden></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
+}
+function setImportProgress(message: string | null) {
+  const el = document.querySelector<HTMLElement>('#import-progress');
+  if (!el) return;
+  if (!message) {
+    el.hidden = true;
+    el.textContent = '';
+  } else {
+    el.hidden = false;
+    el.textContent = message;
+  }
+}
+async function writeErrorLog(scope: string, message: string): Promise<string | null> {
+  if (!window.__TAURI__) return null;
+  try {
+    return await invoke<string>('append_error_log', { scope, message });
+  } catch {
+    return null;
+  }
 }
 function showImportConfirmation(show: boolean) {
   document.querySelector<HTMLElement>('#import-form')!.hidden = show;
@@ -1489,6 +1508,7 @@ function renderImportFileList() {
 }
 type NativePickedImportFile = { name: string; dir: string; size: number; isZip: boolean; text?: string; bytes?: number[] };
 async function unpackZipToPending(zipName: string, bytes: Uint8Array): Promise<PendingImportFile[]> {
+  setImportProgress(`Đang giải nén gói ZIP “${zipName}”…`);
   const zipFiles = await readZip(bytes);
   const decoder = new TextDecoder('utf-8');
   const jsonPaths = [...zipFiles.keys()]
@@ -1523,15 +1543,22 @@ function mergePendingImportFiles(loaded: PendingImportFile[]) {
 }
 async function loadNativeImportFiles(picked: NativePickedImportFile[]) {
   if (!picked.length) return;
-  const loaded: PendingImportFile[] = [];
-  for (const item of picked) {
-    if (item.isZip) {
-      loaded.push(...await unpackZipToPending(item.name, new Uint8Array(item.bytes ?? [])));
-    } else {
-      loaded.push({ name: item.name, text: item.text ?? '', size: item.size, baseDir: item.dir || undefined });
+  try {
+    const loaded: PendingImportFile[] = [];
+    for (let i = 0; i < picked.length; i++) {
+      const item = picked[i];
+      if (item.isZip) {
+        setImportProgress(`Đang giải nén file ${i + 1}/${picked.length}: “${item.name}”…`);
+        loaded.push(...await unpackZipToPending(item.name, new Uint8Array(item.bytes ?? [])));
+      } else {
+        setImportProgress(`Đang đọc file ${i + 1}/${picked.length}: “${item.name}”…`);
+        loaded.push({ name: item.name, text: item.text ?? '', size: item.size, baseDir: item.dir || undefined });
+      }
     }
+    mergePendingImportFiles(loaded);
+  } finally {
+    setImportProgress(null);
   }
-  mergePendingImportFiles(loaded);
 }
 async function loadJsonFiles(files: File[]) {
   if (!files.length) return;
@@ -1546,29 +1573,42 @@ async function loadJsonFiles(files: File[]) {
       throw new Error(`File “${file.name}” không phải định dạng .json hoặc .zip.`);
     }
   }
-  if (files.length === 1 && !pendingImportFiles.length && /\.json$/i.test(files[0].name)) {
-    const file = files[0];
-    (document.querySelector('#json-input') as HTMLTextAreaElement).value = await file.text();
-    document.querySelector('#file-name')!.textContent = file.name;
-    renderImportFileList();
-    invalidateImport();
-    return;
-  }
-  const loaded: PendingImportFile[] = [];
-  for (const file of files) {
-    if (/\.zip$/i.test(file.name)) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      loaded.push(...await unpackZipToPending(file.name, bytes));
-    } else {
-      loaded.push({ name: file.name, text: await file.text(), size: file.size });
+  try {
+    if (files.length === 1 && !pendingImportFiles.length && /\.json$/i.test(files[0].name)) {
+      const file = files[0];
+      setImportProgress(`Đang đọc “${file.name}”…`);
+      (document.querySelector('#json-input') as HTMLTextAreaElement).value = await file.text();
+      document.querySelector('#file-name')!.textContent = file.name;
+      renderImportFileList();
+      invalidateImport();
+      return;
     }
+    const loaded: PendingImportFile[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (/\.zip$/i.test(file.name)) {
+        setImportProgress(`Đang giải nén file ${i + 1}/${files.length}: “${file.name}”…`);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        loaded.push(...await unpackZipToPending(file.name, bytes));
+      } else {
+        setImportProgress(`Đang đọc file ${i + 1}/${files.length}: “${file.name}”…`);
+        loaded.push({ name: file.name, text: await file.text(), size: file.size });
+      }
+    }
+    mergePendingImportFiles(loaded);
+  } finally {
+    setImportProgress(null);
   }
-  mergePendingImportFiles(loaded);
 }
 async function pickAndLoadImportFiles() {
   if (window.__TAURI__) {
-    const picked = await invoke<NativePickedImportFile[]>('pick_import_files');
-    if (picked.length) await loadNativeImportFiles(picked);
+    setImportProgress('Đang chờ chọn file từ máy…');
+    try {
+      const picked = await invoke<NativePickedImportFile[]>('pick_import_files');
+      if (picked.length) await loadNativeImportFiles(picked);
+    } finally {
+      setImportProgress(null);
+    }
     return;
   }
   const files = await pickFiles('.json,.zip,application/json,application/zip');
@@ -1599,59 +1639,73 @@ function importIssueContext(issue: QuestionImportError) {
 async function validateImport() {
   invalidateImport();
   let totalImportedImages = 0;
-  if (pendingImportFiles.length) {
-    const combined: Question[] = [];
-    for (const item of pendingImportFiles) {
-      let parsed: unknown;
-      try { parsed = JSON.parse(item.text.replace(/^\uFEFF/, '')); }
-      catch { throw new Error(`File “${item.name}”: JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.`); }
-      let localized: unknown;
-      try {
-        const res = await localizeImportPayloadImages(parsed, {
-          baseDir: item.baseDir,
-          zipFiles: item.zipFiles,
-          zipJsonDir: item.zipJsonDir,
-        });
-        localized = res.payload;
-        totalImportedImages += res.importedCount;
-      } catch (error) {
-        throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+  try {
+    if (pendingImportFiles.length) {
+      const combined: Question[] = [];
+      for (let i = 0; i < pendingImportFiles.length; i++) {
+        const item = pendingImportFiles[i];
+        setImportProgress(`Đang kiểm tra file ${i + 1}/${pendingImportFiles.length}: “${item.name}”…`);
+        let parsed: unknown;
+        try { parsed = JSON.parse(item.text.replace(/^\uFEFF/, '')); }
+        catch { throw new Error(`File “${item.name}”: JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.`); }
+        let localized: unknown;
+        try {
+          const res = await localizeImportPayloadImages(parsed, {
+            baseDir: item.baseDir,
+            zipFiles: item.zipFiles,
+            zipJsonDir: item.zipJsonDir,
+            onProgress: (done, total) => setImportProgress(`Đang lưu ảnh (${done}/${total}) của file “${item.name}” vào kho cục bộ…`),
+          });
+          localized = res.payload;
+          totalImportedImages += res.importedCount;
+        } catch (error) {
+          throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+        }
+        try { combined.push(...normalizeQuestionImport(localized, true)); }
+        catch (error) {
+          if (!(error instanceof QuestionImportError)) throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+          importIssue = error;
+          importIssueFile = item.name;
+          importSummary();
+          const subject = data.subjects.find(s => s.id === field('import-target'));
+          const { topic, id } = importIssueContext(error);
+          const detail = `${subject?.name ?? 'Môn đã chọn'} › ${item.name} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}`;
+          await logIssues('Kiểm tra JSON', [{ reason: detail }]);
+          await writeErrorLog('Kiểm tra JSON', detail);
+          return;
+        }
+        if (combined.length > 10000) throw new Error('Tổng số câu hỏi vượt quá giới hạn 10.000 câu cho mỗi lần nạp.');
       }
-      try { combined.push(...normalizeQuestionImport(localized, true)); }
+      staged = combined;
+    } else {
+      setImportProgress('Đang kiểm tra nội dung JSON…');
+      if (new Blob([field('json-input')]).size > 20 * 1024 * 1024) throw new Error('Nội dung JSON vượt quá 20 MB.');
+      let parsed: unknown;
+      try { parsed = JSON.parse(field('json-input').replace(/^\uFEFF/, '')); } catch { throw new Error('JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.'); }
+      const res = await localizeImportPayloadImages(parsed, {
+        onProgress: (done, total) => setImportProgress(`Đang lưu ảnh (${done}/${total}) vào kho cục bộ…`),
+      });
+      totalImportedImages += res.importedCount;
+      try { staged = normalizeQuestionImport(res.payload, true); }
       catch (error) {
-        if (!(error instanceof QuestionImportError)) throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+        if (!(error instanceof QuestionImportError)) throw error;
         importIssue = error;
-        importIssueFile = item.name;
         importSummary();
         const subject = data.subjects.find(s => s.id === field('import-target'));
         const { topic, id } = importIssueContext(error);
-        await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${item.name} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
+        const detail = `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}`;
+        await logIssues('Kiểm tra JSON', [{ reason: detail }]);
+        await writeErrorLog('Kiểm tra JSON', detail);
         return;
       }
-      if (combined.length > 10000) throw new Error('Tổng số câu hỏi vượt quá giới hạn 10.000 câu cho mỗi lần nạp.');
     }
-    staged = combined;
-  } else {
-    if (new Blob([field('json-input')]).size > 20 * 1024 * 1024) throw new Error('Nội dung JSON vượt quá 20 MB.');
-    let parsed: unknown;
-    try { parsed = JSON.parse(field('json-input').replace(/^\uFEFF/, '')); } catch { throw new Error('JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.'); }
-    const res = await localizeImportPayloadImages(parsed);
-    totalImportedImages += res.importedCount;
-    try { staged = normalizeQuestionImport(res.payload, true); }
-    catch (error) {
-      if (!(error instanceof QuestionImportError)) throw error;
-      importIssue = error;
-      importSummary();
-      const subject = data.subjects.find(s => s.id === field('import-target'));
-      const { topic, id } = importIssueContext(error);
-      await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
-      return;
-    }
+    importedMediaCount = totalImportedImages;
+    data = await readData();
+    importSummary();
+    document.querySelector('#modal-error')!.textContent = '';
+  } finally {
+    setImportProgress(null);
   }
-  importedMediaCount = totalImportedImages;
-  data = await readData();
-  importSummary();
-  document.querySelector('#modal-error')!.textContent = '';
 }
 function importSummary() {
   const target = data.subjects.find(s => s.id === field('import-target'));
@@ -2892,14 +2946,17 @@ document.addEventListener('click', async event => {
   try { await handleAction(element.dataset.action!, element); }
   catch (error) {
     const message = (error as Error).message || 'Không thể hoàn thành thao tác. Vui lòng thử lại.';
-    const modalError = document.querySelector('#modal-error');
-    if (modalError) modalError.textContent = message;
-    else notify(message, true);
     const operation = ({
       start: 'Tạo đề', 'validate-json': 'Kiểm tra JSON', 'confirm-import': 'Nạp ngân hàng',
       'confirm-replace-import': 'Ghi đè ngân hàng', 'save-question': 'Lưu câu hỏi',
+      'choose-json': 'Chọn file JSON / ZIP', 'import-file': 'Nạp file đề', 'export-subject': 'Xuất gói ZIP',
       restore: 'Khôi phục dữ liệu', 'confirm-restore': 'Khôi phục dữ liệu',
     } as Record<string, string>)[element.dataset.action!];
+    const logPath = await writeErrorLog(operation ?? element.dataset.action!, message);
+    const displayMessage = logPath ? `${message} (Đã ghi nhật ký lỗi tại exam-studio-error.log)` : message;
+    const modalError = document.querySelector('#modal-error');
+    if (modalError) modalError.textContent = displayMessage;
+    else notify(displayMessage, true);
     if (operation) {
       const subject = editingQuestion && currentSubject();
       const question = element.dataset.action === 'save-question' && subject && editingQuestion?.original;

@@ -129,25 +129,28 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   const writer = stream.writable.getWriter();
   const copy = new Uint8Array(compressed.byteLength);
   copy.set(compressed);
-  await writer.write(copy);
-  await writer.close();
-  const chunks: Uint8Array[] = [];
-  const reader = stream.readable.getReader();
-  let total = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
+  const writePromise = writer.write(copy).then(() => writer.close());
+  const readPromise = (async () => {
+    const chunks: Uint8Array[] = [];
+    const reader = stream.readable.getReader();
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
     }
-  }
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+    const result = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return result;
+  })();
+  const [, result] = await Promise.all([writePromise, readPromise]);
   return result;
 }
 

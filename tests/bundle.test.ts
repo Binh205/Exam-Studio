@@ -96,3 +96,44 @@ test('buildSubjectZipBundle splits topics into separate JSONs, bundles images, a
   const readBack = await readMediaBytes(localizedQ1.image);
   assert.deepEqual(readBack, samplePng);
 });
+
+test('readZip decompresses large (>150 KB) DEFLATE entries without stream backpressure deadlock', async () => {
+  // Build a >180 KB deterministic payload and compress it with deflate-raw into a valid ZIP
+  const payload = new Uint8Array(180 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + (i >> 4)) & 0xff;
+
+  const cs = new CompressionStream('deflate-raw');
+  const writer = cs.writable.getWriter();
+  const writeP = writer.write(payload).then(() => writer.close());
+  const readP = (async () => {
+    const chunks: Uint8Array[] = [];
+    const reader = cs.readable.getReader();
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) { chunks.push(value); total += value.byteLength; }
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+    return out;
+  })();
+  const [, compressed] = await Promise.all([writeP, readP]);
+
+  // Patch a STORE zip entry into a method=8 (DEFLATE) zip entry
+  const storeZip = createZip([{ name: 'images/big.png', data: compressed }]);
+  const view = new DataView(storeZip.buffer);
+  view.setUint16(8, 8, true); // local header method = 8 (DEFLATE)
+  view.setUint32(22, payload.length, true); // local uncompressed size
+  // Find central directory header (0x02014b50)
+  let cd = 0;
+  for (let i = 0; i < storeZip.length - 4; i++) {
+    if (view.getUint32(i, true) === 0x02014b50) { cd = i; break; }
+  }
+  view.setUint16(cd + 10, 8, true); // central dir method = 8 (DEFLATE)
+  view.setUint32(cd + 24, payload.length, true); // central dir uncompressed size
+
+  const unpacked = await readZip(storeZip);
+  assert.deepEqual(unpacked.get('images/big.png'), payload);
+});
