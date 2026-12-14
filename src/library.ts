@@ -190,8 +190,14 @@ export async function addLibraryFile(params: {
   const dup = existing.find(d => !d.trashedAt && d.subjectId === params.subjectId && d.sha256 === sha256);
   if (dup) {
     const mergedTopics = [...new Set([...dup.topics, ...topics])];
-    if (mergedTopics.length !== dup.topics.length) {
-      const updated: LibraryDocument = { ...dup, topics: mergedTopics, updatedAt: Date.now() };
+    const shouldAttachMindmap = !!params.mindmap && !dup.mindmap;
+    if (mergedTopics.length !== dup.topics.length || shouldAttachMindmap) {
+      const updated: LibraryDocument = {
+        ...dup,
+        topics: mergedTopics,
+        ...(shouldAttachMindmap ? { mindmap: params.mindmap } : {}),
+        updatedAt: Date.now(),
+      };
       await saveLibraryDocument(updated);
       return { doc: updated, duplicate: true };
     }

@@ -1,5 +1,11 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 14/12/2026 — Exam Studio 0.5.5: Nạp gói `.ZIP` Tài liệu tự động ghép Sơ đồ cây (Mind Map)
+
+- **Nạp gói `.ZIP` cho Thư viện Tài liệu**: Hỗ trợ kéo thả hoặc chọn 1 file `.zip` (hoặc nhiều file `.md` + `.json` cùng lúc) để tự động giải nén, lọc file hệ thống (`__MACOSX/`, `.DS_Store`), lấy tiêu đề từ `# Heading` và ghép cặp từng tài liệu (`.md`, `.pdf`, `.txt`…) với file `.json` sơ đồ cây chuẩn `MindMapNode` tương ứng.
+- **Tự động sinh & bảo toàn Sơ đồ cây**: Tự tạo sơ đồ tư duy từ cấu trúc Markdown cho các file `.md` chưa có JSON riêng, giữ nguyên file JSON sơ đồ đứng độc lập, và tự động gắn thêm `mindmap` khi nạp lại tài liệu trùng SHA-256 trên cả SQLite (Desktop) và IndexedDB (Web).
+- **Xem trước danh sách ghép cặp**: Hộp thoại *Thêm tài liệu* hiển thị trực tiếp số lượng tài liệu và trạng thái sơ đồ cây (`+ Sơ đồ JSON`, `+ Sơ đồ từ MD`) trước khi lưu.
+
 ## 14/12/2026 — Exam Studio 0.5.4: Làm mới giao diện Dark Mode (Charcoal Graphite & Xanh lá trầm)
 
 - **Thiết kế lại bảng màu Dark Mode**: Chuyển sang nền xám than trung tính (`#141416` / `#1c1c1f` / `#26262a`) kết hợp nút chính màu xanh lá trầm (`#1f8a65`) và điểm nhấn `#4ec99b` dịu mắt, hiện đại.

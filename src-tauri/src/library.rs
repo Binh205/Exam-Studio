@@ -251,12 +251,21 @@ impl Database {
                     changed = true;
                 }
             }
+            if dup.mindmap.is_none() && input.mindmap.is_some() {
+                dup.mindmap = input.mindmap;
+                changed = true;
+            }
             if changed {
                 dup.updated_at = now_ms();
                 let topics_json = serde_json::to_string(&dup.topics)?;
+                let mindmap_json = dup
+                    .mindmap
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
                 self.conn().execute(
-                    "UPDATE documents SET topics_json = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![topics_json, dup.updated_at, dup.id],
+                    "UPDATE documents SET topics_json = ?1, mindmap_json = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![topics_json, mindmap_json, dup.updated_at, dup.id],
                 )?;
             }
             return Ok(AddDocumentResult {

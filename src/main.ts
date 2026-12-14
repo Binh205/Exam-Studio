@@ -11,6 +11,7 @@ import { mountQuestionEditor, type QuestionEditorController } from './editor';
 import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
 import { closeCustomSelect, enhanceSelects } from './select';
 import { addLibraryFile, buildAiPromptFromDocuments, deleteLibraryDocumentsForever, documentKindLabel, formatFileSize, getDocumentBlob, listLibraryDocuments, openDocumentNative, restoreLibraryDocuments, saveLibraryDocument, trashLibraryDocuments, type DocumentKind, type LibraryDocument } from './library';
+import { prepareLibraryImports, type PreparedLibraryBatch } from './libraryZip';
 import { buildMindMapAiPrompt, countMindMapNodes, markdownToMindMap, mountMindMapViewer, parseMindMapJson, type MindMapController } from './mindmap';
 import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
 import { validExamSettings } from './presets';
@@ -76,6 +77,7 @@ let librarySort: 'newest' | 'oldest' | 'name' | 'size' = 'newest';
 let libraryTrash = false;
 const librarySelected = new Set<string>();
 let pendingLibraryFiles: File[] = [];
+let pendingLibraryBatch: PreparedLibraryBatch | null = null;
 let editingDocumentId: string | null = null;
 let historyRange: DateRange | null = null;
 let dashboardSubjectId = '';
@@ -1083,7 +1085,7 @@ function libraryView(): string {
        <div class="bank-rows">${rows}</div>`
     : `<div class="bank-empty-cell">${emptyState(
         libraryTrash ? 'Thùng rác đang trống' : 'Chưa có tài liệu nào',
-        libraryTrash ? 'Các tài liệu bạn xóa tạm sẽ nằm ở đây để có thể khôi phục.' : 'Kéo thả file PDF, TXT, Markdown, ảnh hoặc Office vào đây, hoặc bấm "+ Thêm tài liệu".',
+        libraryTrash ? 'Các tài liệu bạn xóa tạm sẽ nằm ở đây để có thể khôi phục.' : 'Kéo thả file PDF, TXT, Markdown, ảnh, Office hoặc gói .ZIP (gồm .md + .json sơ đồ cây) vào đây, hoặc bấm "+ Thêm tài liệu".',
         !libraryTrash ? button('add-document', `${icon('plus')} Thêm tài liệu`, 'primary') : '',
       )}</div>`;
 
@@ -1122,27 +1124,84 @@ function libraryView(): string {
     <section class="panel bank-table-card lib-drop-target" id="lib-drop-zone">${tableContent}${footer}</section>`;
 }
 
+function renderPendingLibraryPreview(batch: PreparedLibraryBatch | null): string {
+  if (!batch || !batch.items.length) {
+    return '<p class="hint">Chưa chọn file nào. Hỗ trợ PDF, TXT, MD, PNG, JPG, WebP, DOCX, PPTX, XLSX và gói <strong>.ZIP</strong> (tự động giải nén file tổng hợp <code>.md</code> kèm ghép cặp <code>.json</code> sơ đồ cây)…</p>';
+  }
+  const mmTotal = batch.pairedMindMapCount + batch.autoMindMapCount + batch.standaloneMindMapCount;
+  const parts: string[] = [];
+  if (batch.zipCount) parts.push(`Đã giải nén ${batch.zipCount} gói ZIP`);
+  parts.push(`${batch.items.length} tài liệu`);
+  if (mmTotal) {
+    const detail = batch.pairedMindMapCount && batch.autoMindMapCount
+      ? `${batch.pairedMindMapCount} từ JSON + ${batch.autoMindMapCount} tự tạo từ MD`
+      : batch.pairedMindMapCount
+        ? `${batch.pairedMindMapCount} ghép từ JSON`
+        : batch.autoMindMapCount
+          ? `${batch.autoMindMapCount} tự tạo từ MD`
+          : `${batch.standaloneMindMapCount} sơ đồ JSON`;
+    parts.push(`${mmTotal} sơ đồ cây (${detail})`);
+  }
+  const summaryBanner = `<p class="hint" style="margin:6px 0 8px"><strong>${esc(parts.join(' · '))}</strong></p>`;
+  const rows = batch.items.map(item => {
+    const mmBadge = item.mindmapSource === 'paired-json'
+      ? ` <span class="badge soft" title="${esc(`Ghép với ${item.pairedJsonName ?? 'JSON'}`)}">+ Sơ đồ JSON</span>`
+      : item.mindmapSource === 'markdown-auto'
+        ? ' <span class="badge soft">+ Sơ đồ từ MD</span>'
+        : item.mindmapSource === 'standalone-json'
+          ? ' <span class="badge soft">Sơ đồ JSON</span>'
+          : '';
+    return `<li><strong>${esc(item.title)}</strong> <span class="meta">${esc(item.fileName)} · ${formatFileSize(item.size)}</span>${mmBadge}</li>`;
+  }).join('');
+  return `${summaryBanner}<ul class="lib-pending-list">${rows}</ul>`;
+}
+
+async function preparePendingLibrarySelection(files: File[]) {
+  pendingLibraryFiles = [...files];
+  pendingLibraryBatch = null;
+  const host = document.querySelector('#lib-pending-files');
+  const errEl = document.querySelector('#modal-error');
+  if (errEl) errEl.textContent = '';
+  if (!files.length) {
+    if (host) host.innerHTML = renderPendingLibraryPreview(null);
+    return;
+  }
+  if (host) host.innerHTML = '<p class="hint">Đang đọc và ghép cặp tài liệu / sơ đồ cây…</p>';
+  try {
+    const batch = await prepareLibraryImports(files);
+    if (pendingLibraryFiles.length !== files.length) return;
+    pendingLibraryBatch = batch;
+    if (host) host.innerHTML = renderPendingLibraryPreview(batch);
+  } catch (error) {
+    pendingLibraryBatch = null;
+    if (host) host.innerHTML = '<p class="hint">Không đọc được file đã chọn.</p>';
+    if (errEl) errEl.textContent = (error as Error).message;
+  }
+}
+
 function addDocumentDialog(initialFiles: File[] = []) {
   const subject = currentSubject();
   if (!subject) throw new Error('Hãy tạo môn học trong Ngân hàng trước.');
   pendingLibraryFiles = [...initialFiles];
+  pendingLibraryBatch = null;
   const topics = topicsOf(subject).map(t => t.name);
   const fileSummary = pendingLibraryFiles.length
-    ? `<ul class="lib-pending-list">${pendingLibraryFiles.map(f => `<li><strong>${esc(f.name)}</strong> <span class="meta">${formatFileSize(f.size)}</span></li>`).join('')}</ul>`
-    : '<p class="hint">Chưa chọn file nào. Hỗ trợ PDF, TXT, MD, PNG, JPG, WebP, DOCX, PPTX, XLSX…</p>';
+    ? '<p class="hint">Đang đọc và ghép cặp tài liệu / sơ đồ cây…</p>'
+    : renderPendingLibraryPreview(null);
   const topicCheckboxes = topics.length
     ? `<div class="lib-topic-checks">${topics.map(t => `<label class="lib-topic-pill"><input type="checkbox" name="lib-add-topic" value="${esc(t)}"><span>${esc(t)}</span></label>`).join('')}</div>`
     : '<p class="hint">Môn này chưa có chủ đề. Tài liệu sẽ lưu ở mục <strong>Chưa phân loại</strong>.</p>';
   showDialog('Thêm tài liệu', `<div class="lib-add-form">
-    <p class="hint">Môn học: <strong>${esc(subject.name)}</strong> · Chế độ: <strong>Sao chép vào kho tài liệu cục bộ (offline)</strong>. File trùng nội dung (SHA-256) sẽ tự gộp chủ đề thay vì nhân đôi.</p>
+    <p class="hint">Môn học: <strong>${esc(subject.name)}</strong> · Chế độ: <strong>Sao chép vào kho tài liệu cục bộ (offline)</strong>. File trùng nội dung (SHA-256) sẽ tự gộp chủ đề và sơ đồ cây thay vì nhân đôi.</p>
     <div class="lib-picker-box form-row">
-      <label class="button secondary lib-pick-btn">${icon('upload')} Chọn một hoặc nhiều file từ máy<input type="file" id="lib-file-input" multiple hidden></label>
+      <label class="button secondary lib-pick-btn">${icon('upload')} Chọn file hoặc gói .ZIP từ máy<input type="file" id="lib-file-input" multiple hidden></label>
       <div id="lib-pending-files">${fileSummary}</div>
     </div>
     <div class="form-row"><span class="rt-field-label">Gắn chủ đề (tùy chọn, có thể chọn nhiều)</span>${topicCheckboxes}</div>
     <label class="form-row">Ghi chú ngắn<input id="lib-add-note" maxlength="500" placeholder="Ví dụ: Slide chương 3, đề cương ôn cuối kỳ…"></label>
     <div id="modal-error" role="alert"></div>
   </div>`, button('close-dialog', 'Hủy') + button('confirm-add-documents', 'Lưu tài liệu', 'primary'), true);
+  if (pendingLibraryFiles.length) void preparePendingLibrarySelection(pendingLibraryFiles);
 }
 
 function editDocumentDialog(docId: string) {
@@ -2758,20 +2817,36 @@ async function handleAction(action: string, element: HTMLElement) {
       const subject = currentSubject();
       if (!subject) throw new Error('Chưa chọn môn học.');
       if (!pendingLibraryFiles.length) throw new Error('Hãy chọn ít nhất 1 file để thêm vào thư viện.');
+      const batch = pendingLibraryBatch ?? await prepareLibraryImports(pendingLibraryFiles);
+      if (!batch.items.length) throw new Error('Không tìm thấy tài liệu hợp lệ nào trong file đã chọn.');
       const chosenTopics = [...document.querySelectorAll<HTMLInputElement>('input[name="lib-add-topic"]:checked')].map(i => i.value);
       const note = field('lib-add-note');
       let added = 0;
       let dupes = 0;
-      for (const file of pendingLibraryFiles) {
-        const res = await addLibraryFile({ subjectId: subject.id, file, fileName: file.name, topics: chosenTopics, note });
+      let withMindMap = 0;
+      for (const item of batch.items) {
+        const res = await addLibraryFile({
+          subjectId: subject.id,
+          file: item.blob,
+          fileName: item.fileName,
+          title: item.title,
+          topics: chosenTopics,
+          note,
+          mindmap: item.mindmap,
+        });
+        if (item.mindmap) withMindMap++;
         if (res.duplicate) dupes++;
         else added++;
       }
       pendingLibraryFiles = [];
+      pendingLibraryBatch = null;
       await refreshLibrary();
       closeDialog();
       render();
-      notify(dupes ? `Đã thêm ${added} tài liệu mới (${dupes} file trùng nội dung đã được gộp).` : `Đã thêm ${added} tài liệu vào thư viện.`);
+      const mmText = withMindMap ? ` kèm ${withMindMap} sơ đồ cây` : '';
+      notify(dupes
+        ? `Đã thêm ${added} tài liệu mới${mmText} (${dupes} file trùng nội dung đã được gộp).`
+        : `Đã thêm ${added} tài liệu${mmText} vào thư viện.`);
       break;
     }
     case 'open-mindmap': mindmapViewerDialog(id); break;
@@ -3079,13 +3154,7 @@ document.addEventListener('change', async event => {
     return;
   }
   if (target.id === 'lib-file-input') {
-    pendingLibraryFiles = [...(target.files ?? [])];
-    const host = document.querySelector('#lib-pending-files');
-    if (host) {
-      host.innerHTML = pendingLibraryFiles.length
-        ? `<ul class="lib-pending-list">${pendingLibraryFiles.map(f => `<li><strong>${esc(f.name)}</strong> <span class="meta">${formatFileSize(f.size)}</span></li>`).join('')}</ul>`
-        : '<p class="hint">Chưa chọn file nào.</p>';
-    }
+    void preparePendingLibrarySelection([...(target.files ?? [])]);
     return;
   }
   if (target.id === 'ai-prompt-diff') {
