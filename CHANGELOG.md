@@ -1,5 +1,10 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 14/12/2026 — Exam Studio 0.5.4: Làm mới giao diện Dark Mode (Charcoal Graphite & Xanh lá trầm)
+
+- **Thiết kế lại bảng màu Dark Mode**: Chuyển sang nền xám than trung tính (`#141416` / `#1c1c1f` / `#26262a`) kết hợp nút chính màu xanh lá trầm (`#1f8a65`) và điểm nhấn `#4ec99b` dịu mắt, hiện đại.
+- **Tối ưu độ rõ cho thanh chỉnh sửa câu hỏi (`.rt-sidebar`) & `<mark>`**: Tách nền thanh định dạng bên phải sáng hơn (`#252529`), tăng độ tương phản nhãn/icon/nút công cụ và sửa chữ tô nền vàng trong Dark Mode dễ đọc hơn.
+
 ## 14/12/2026 — Exam Studio 0.5.3: Sửa lỗi đứng app khi giải nén ZIP lớn, thêm thanh tiến trình & nhật ký lỗi
 
 - **Sửa lỗi đứng app khi nạp gói `.zip`**: Khắc phục lỗi deadlock `DecompressionStream` khi giải nén file nén DEFLATE >64 KB (như ảnh PNG trong gói đề `.zip`), giúp giải nén và nạp 30 câu + ảnh trong vài chục mili-giây.
