@@ -1,4 +1,5 @@
 import type { CodeSlot, ImageSlot, Question, QuestionImage } from './types';
+import { getCachedMediaUrl, isMediaUri } from './media.ts';
 
 export const codeSlots = ['code1', 'code2'] as const;
 export const imageSlots = ['image1', 'image2'] as const;
@@ -114,7 +115,7 @@ export function renderProse(text: string, attachment: (slot: Attachment) => stri
 }
 
 export function safeImageSource(source: string): boolean {
-  return !source || /^data:image\/(png|jpe?g|webp|gif);base64,[a-z\d+/=\s]+$/i.test(source) || /^https?:\/\//i.test(source);
+  return !source || /^data:image\/(png|jpe?g|webp|gif);base64,[a-z\d+/=\s]+$/i.test(source) || /^https?:\/\//i.test(source) || isMediaUri(source);
 }
 
 const allowedRichTags = new Set([
@@ -196,7 +197,9 @@ export function renderRichHtml(html: string, options: RichRenderOptions = {}): s
       const src = (el.getAttribute('src') ?? '').trim();
       if (!src || !safeImageSource(src)) return '';
       const alt = el.getAttribute('alt') ?? '';
-      const imgTag = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
+      const mediaAttr = isMediaUri(src) ? ` data-media-src="${escapeHtml(src)}"` : '';
+      const displaySrc = isMediaUri(src) ? (getCachedMediaUrl(src) ?? '') : src;
+      const imgTag = `<img src="${escapeHtml(displaySrc)}"${mediaAttr} alt="${escapeHtml(alt || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
       if (options.controls) {
         return `<span class="embedded-image"><button type="button" class="image-button" data-action="image" data-src="${escapeHtml(src)}" data-caption="${escapeHtml(alt)}" aria-label="Phóng to ảnh câu hỏi">${imgTag}</button>${alt ? `<span class="image-caption">${escapeHtml(alt)}</span>` : ''}</span>`;
       }

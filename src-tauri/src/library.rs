@@ -6,6 +6,7 @@ use std::{
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::database::{Database, Error};
 
@@ -33,6 +34,8 @@ pub struct DocumentRecord {
     pub trashed_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_subject_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mindmap: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +50,8 @@ pub struct AddDocumentInput {
     pub kind: String,
     pub topics: Vec<String>,
     pub note: String,
+    #[serde(default)]
+    pub mindmap: Option<Value>,
     pub bytes: Vec<u8>,
 }
 
@@ -165,6 +170,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 fn row_to_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
     let topics_raw: String = row.get(10)?;
     let topics: Vec<String> = serde_json::from_str(&topics_raw).unwrap_or_default();
+    let mindmap_raw: Option<String> = row.get(17)?;
+    let mindmap: Option<Value> = mindmap_raw.and_then(|raw| serde_json::from_str(&raw).ok());
     Ok(DocumentRecord {
         id: row.get(0)?,
         asset_id: row.get(1)?,
@@ -183,6 +190,7 @@ fn row_to_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> 
         updated_at: row.get(14)?,
         trashed_at: row.get(15)?,
         original_subject_name: row.get(16)?,
+        mindmap,
     })
 }
 
@@ -207,7 +215,7 @@ impl Database {
     pub fn list_documents(&self) -> Result<Vec<DocumentRecord>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, asset_id, subject_id, title, file_name, ext, mime, kind, size, sha256,
-                    topics_json, note, storage_mode, created_at, updated_at, trashed_at, original_subject_name
+                    topics_json, note, storage_mode, created_at, updated_at, trashed_at, original_subject_name, mindmap_json
              FROM documents
              ORDER BY created_at DESC",
         )?;
@@ -225,7 +233,7 @@ impl Database {
             .conn()
             .query_row(
                 "SELECT id, asset_id, subject_id, title, file_name, ext, mime, kind, size, sha256,
-                        topics_json, note, storage_mode, created_at, updated_at, trashed_at, original_subject_name
+                        topics_json, note, storage_mode, created_at, updated_at, trashed_at, original_subject_name, mindmap_json
                  FROM documents
                  WHERE subject_id = ?1 AND sha256 = ?2 AND trashed_at IS NULL
                  LIMIT 1",
@@ -277,6 +285,11 @@ impl Database {
         let topics_json = serde_json::to_string(&topics)?;
         let size = input.bytes.len() as u64;
 
+        let mindmap_json = input
+            .mindmap
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let doc = DocumentRecord {
             id: input.id,
             asset_id,
@@ -295,13 +308,14 @@ impl Database {
             updated_at: now,
             trashed_at: None,
             original_subject_name: None,
+            mindmap: input.mindmap,
         };
 
         self.conn().execute(
             "INSERT INTO documents (
                 id, asset_id, subject_id, title, file_name, ext, mime, kind, size, sha256,
-                topics_json, note, storage_mode, rel_path, created_at, updated_at, trashed_at, original_subject_name
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL, NULL)",
+                topics_json, note, storage_mode, rel_path, created_at, updated_at, trashed_at, original_subject_name, mindmap_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL, NULL, ?17)",
             params![
                 doc.id,
                 doc.asset_id,
@@ -319,6 +333,7 @@ impl Database {
                 rel_path,
                 doc.created_at,
                 doc.updated_at,
+                mindmap_json,
             ],
         )?;
 
@@ -330,10 +345,15 @@ impl Database {
 
     pub fn update_document(&mut self, doc: &DocumentRecord) -> Result<()> {
         let topics_json = serde_json::to_string(&doc.topics)?;
+        let mindmap_json = doc
+            .mindmap
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let now = now_ms();
         self.conn().execute(
-            "UPDATE documents SET title = ?1, note = ?2, topics_json = ?3, updated_at = ?4 WHERE id = ?5",
-            params![doc.title, doc.note, topics_json, now, doc.id],
+            "UPDATE documents SET title = ?1, note = ?2, topics_json = ?3, mindmap_json = ?4, updated_at = ?5 WHERE id = ?6",
+            params![doc.title, doc.note, topics_json, mindmap_json, now, doc.id],
         )?;
         Ok(())
     }
@@ -420,6 +440,7 @@ mod tests {
                 kind: "text".into(),
                 topics: vec!["Chương 1".into()],
                 note: "Ghi chú".into(),
+                mindmap: Some(serde_json::json!({"title": "Notes", "children": [{"title": "Ý 1"}]})),
                 bytes: b"# Hello".to_vec(),
             },
         )?;
@@ -439,6 +460,7 @@ mod tests {
                 kind: "text".into(),
                 topics: vec!["Chương 2".into()],
                 note: "".into(),
+                mindmap: None,
                 bytes: b"# Hello".to_vec(),
             },
         )?;

@@ -1,3 +1,5 @@
+import type { MindMapNode } from './mindmap.ts';
+
 export type DocumentKind = 'pdf' | 'image' | 'text' | 'office' | 'other';
 
 function hasTauri(): boolean {
@@ -30,6 +32,7 @@ export interface LibraryDocument {
   updatedAt: number;
   trashedAt?: number;
   originalSubjectName?: string;
+  mindmap?: MindMapNode;
 }
 
 const DB_NAME = 'exam-studio-library';
@@ -154,6 +157,7 @@ export async function addLibraryFile(params: {
   note?: string;
   id?: string;
   createdAt?: number;
+  mindmap?: MindMapNode;
 }): Promise<{ doc: LibraryDocument; duplicate: boolean }> {
   const buffer = await params.file.arrayBuffer();
   const { ext, kind } = classifyDocument(params.fileName, params.file.type);
@@ -175,6 +179,7 @@ export async function addLibraryFile(params: {
         kind,
         topics,
         note,
+        mindmap: params.mindmap ?? null,
         bytes: Array.from(new Uint8Array(buffer)),
       },
     });
@@ -211,6 +216,7 @@ export async function addLibraryFile(params: {
     storageMode: 'managed',
     createdAt: now,
     updatedAt: now,
+    ...(params.mindmap ? { mindmap: params.mindmap } : {}),
   };
 
   const db = await openLibraryDb();

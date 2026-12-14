@@ -11,10 +11,14 @@ import { mountQuestionEditor, type QuestionEditorController } from './editor';
 import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
 import { closeCustomSelect, enhanceSelects } from './select';
 import { addLibraryFile, buildAiPromptFromDocuments, deleteLibraryDocumentsForever, documentKindLabel, formatFileSize, getDocumentBlob, listLibraryDocuments, openDocumentNative, restoreLibraryDocuments, saveLibraryDocument, trashLibraryDocuments, type DocumentKind, type LibraryDocument } from './library';
+import { buildMindMapAiPrompt, countMindMapNodes, markdownToMindMap, mountMindMapViewer, parseMindMapJson, type MindMapController } from './mindmap';
 import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
 import { validExamSettings } from './presets';
 import { findImportDuplicates, type DuplicateMatch } from './duplicates';
 import { average, dashboardResults, dateRange, inRange, previousRange, topicResults, type DateRange, type Result, type ResultMode } from './dashboard';
+import { readZip } from './zip';
+import { getCachedMediaUrl, hydrateMediaImages, isMediaUri, localizeImportPayloadImages, resolveMediaDisplayUrl } from './media';
+import { buildSubjectZipBundle } from './bundle';
 
 hljs.registerLanguage('rust', rust);
 const root = document.querySelector<HTMLDivElement>('#app')!;
@@ -98,6 +102,8 @@ let busy = false;
 let rememberDuration = true;
 let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
 let activeQuestionEditor: QuestionEditorController | null = null;
+let activeMindMap: MindMapController | null = null;
+let mindmapDocId: string | null = null;
 let staged: Question[] | null = null;
 type DuplicateChoice = 'import' | 'skip' | 'preserve';
 let duplicateReview: {
@@ -108,6 +114,17 @@ let replacingBank: { targetId: string; signature: string; questions: Question[] 
 type QuestionIssue = NonNullable<ErrorNotice['question']> & { reason: string };
 let setupFeedback: { subjectId: string; message: string; issues: QuestionIssue[] } | null = null;
 let importIssue: QuestionImportError | null = null;
+let importIssueFile: string | null = null;
+let importedMediaCount = 0;
+type PendingImportFile = {
+  name: string;
+  text: string;
+  size: number;
+  baseDir?: string;
+  zipFiles?: Map<string, Uint8Array>;
+  zipJsonDir?: string;
+};
+let pendingImportFiles: PendingImportFile[] = [];
 let setupSubjectBeforeJump: string | null = null;
 let studyTopic: { subjectId: string; name: string } | null = null;
 let lastFocus: HTMLElement | null = null;
@@ -303,6 +320,7 @@ function render() {
   root.querySelector('details.palette-details')?.toggleAttribute('open', paletteOpen);
   enhanceSelects(root);
   bindScoreChartInteractions();
+  hydrateMediaImages(root);
   updateClock();
 }
 
@@ -692,7 +710,7 @@ function bankView(): string {
       ${button('bank-next', 'Sau ›', 'secondary bank-page-btn', bankPage >= pages - 1 ? 'disabled' : '')}
     </nav>
   </div>`;
-  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất JSON`) + button('import', `${icon('upload')} Nạp JSON`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
+  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất ZIP`) + button('import', `${icon('upload')} Nạp đề`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
     <section class="panel bank-toolbar bank-toolbar-single">
       ${bankSubjectPicker()}
       <label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label>
@@ -760,7 +778,9 @@ function attachmentMarkup(q: Question, slot: Attachment, controls: boolean): str
   }
   const image = questionImages(q)[slot];
   if (!image) return;
-  const tag = `<img src="${esc(image.src)}" alt="${esc(image.caption || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
+  const mediaAttr = isMediaUri(image.src) ? ` data-media-src="${esc(image.src)}"` : '';
+  const displaySrc = isMediaUri(image.src) ? (getCachedMediaUrl(image.src) ?? '') : image.src;
+  const tag = `<img src="${esc(displaySrc)}"${mediaAttr} alt="${esc(image.caption || 'Ảnh minh họa câu hỏi')}" loading="lazy" referrerpolicy="no-referrer">`;
   const picture = controls ? `<button type="button" class="image-button" data-action="image" data-src="${esc(image.src)}" data-caption="${esc(image.caption)}" aria-label="Phóng to ảnh câu hỏi">${tag}</button>` : tag;
   return `<span class="embedded-image">${picture}${image.caption ? `<span class="image-caption">${esc(image.caption)}</span>` : ''}</span>`;
 }
@@ -1039,8 +1059,10 @@ function libraryView(): string {
     const topicPills = doc.topics.length
       ? doc.topics.map(t => `<span class="tag bank-pill">${esc(t)}</span>`).join('')
       : '<span class="tag bank-pill lib-unassigned">Chưa phân loại</span>';
+    const hasMindMap = !!doc.mindmap;
+    const mindmapSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 12h4.5c1.5 0 2-6 4.5-6M12 12c1.5 0 2 6 4.5 6"/></svg>`;
     const rowActions = !libraryTrash
-      ? `${button('open-doc', 'Mở', 'secondary bank-edit-btn', `data-id="${esc(doc.id)}"`)}${button('edit-doc', bankEditSvg, 'icon-button bank-edit-icon', `data-id="${esc(doc.id)}" title="Chi tiết & sửa" aria-label="Sửa ${esc(doc.title)}"`)}${button('trash-doc', icon('trash'), 'icon-button danger', `data-id="${esc(doc.id)}" title="Chuyển vào thùng rác" aria-label="Xóa ${esc(doc.title)}"`)}`
+      ? `${button('open-doc', 'Mở', 'secondary bank-edit-btn', `data-id="${esc(doc.id)}"`)}${button('open-mindmap', `${mindmapSvg}<span>Tổng hợp</span>`, hasMindMap ? 'quiet bank-edit-btn lib-mm-btn has-mm' : 'secondary bank-edit-btn lib-mm-btn', `data-id="${esc(doc.id)}" title="${hasMindMap ? `Xem sơ đồ tổng hợp (${countMindMapNodes(doc.mindmap!)} nút)` : 'Nạp sơ đồ tổng hợp cho tài liệu'}"`)}${button('edit-doc', bankEditSvg, 'icon-button bank-edit-icon', `data-id="${esc(doc.id)}" title="Chi tiết & sửa" aria-label="Sửa ${esc(doc.title)}"`)}${button('trash-doc', icon('trash'), 'icon-button danger', `data-id="${esc(doc.id)}" title="Chuyển vào thùng rác" aria-label="Xóa ${esc(doc.title)}"`)}`
       : `${button('restore-doc', 'Khôi phục', 'secondary bank-edit-btn', `data-id="${esc(doc.id)}"`)}${button('delete-doc-forever', icon('trash'), 'icon-button danger', `data-id="${esc(doc.id)}" title="Xóa vĩnh viễn" aria-label="Xóa vĩnh viễn ${esc(doc.title)}"`)}`;
     return `<article class="lib-row ${isChecked ? 'is-selected' : ''}">
       <div class="lib-cell-check"><input type="checkbox" data-lib-select="${esc(doc.id)}"${checked(isChecked)} aria-label="Chọn ${esc(doc.title)}"></div>
@@ -1193,6 +1215,48 @@ async function openLibraryDocument(docId: string, forceDownload = false) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+function mindmapViewerDialog(docId: string) {
+  const doc = libraryDocs.find(d => d.id === docId);
+  if (!doc) throw new Error('Không tìm thấy tài liệu.');
+  mindmapDocId = doc.id;
+  if (!doc.mindmap) {
+    mindmapEditorDialog(doc.id);
+    return;
+  }
+  showDialog(`Sơ đồ tổng hợp · ${esc(doc.title)}`, `<div id="mindmap-root" class="mm-container"></div><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Đóng', 'primary'), true);
+  document.querySelector('dialog.modal')?.classList.add('mindmap-dialog');
+  const host = document.querySelector<HTMLElement>('#mindmap-root')!;
+  activeMindMap = mountMindMapViewer({
+    container: host,
+    root: doc.mindmap,
+    onEditRequest: () => mindmapEditorDialog(doc.id),
+    onExportRequest: () => {
+      const slug = doc.title.replace(/[^\p{L}\p{N}_-]/gu, '-') || 'mindmap';
+      download(`${slug}-mindmap.json`, doc.mindmap);
+      notify('Đã xuất file JSON sơ đồ tổng hợp.');
+    },
+  });
+}
+
+function mindmapEditorDialog(docId: string) {
+  const doc = libraryDocs.find(d => d.id === docId);
+  if (!doc) throw new Error('Không tìm thấy tài liệu.');
+  mindmapDocId = doc.id;
+  const existingJson = doc.mindmap ? JSON.stringify(doc.mindmap, null, 2) : '';
+  const canAutoParse = doc.kind === 'text';
+  showDialog(`Nạp sơ đồ tổng hợp · ${esc(doc.title)}`, `<div class="mm-editor-form">
+    <p class="hint">Tạo sơ đồ tư duy dạng cây (mở/thu từng nhánh giống NotebookLM) bằng cách sao chép Prompt gửi AI chat rồi dán JSON vào bên dưới${canAutoParse ? ', hoặc tạo nhanh trực tiếp từ nội dung văn bản/Markdown' : ''}.</p>
+    <div class="settings-actions form-row">
+      ${button('copy-mindmap-prompt', `${icon('copy')} Sao chép Prompt tạo Mind Map`, 'secondary')}
+      ${button('pick-mindmap-json', `${icon('upload')} Chọn file JSON`, 'secondary')}
+      ${canAutoParse ? button('auto-mindmap-md', '✨ Tạo nhanh từ nội dung file', 'secondary') : ''}
+      ${doc.mindmap ? button('clear-mindmap', 'Xóa sơ đồ', 'text danger') : ''}
+    </div>
+    <label class="form-row">Nội dung JSON sơ đồ cây<textarea id="mindmap-json-input" class="lib-ai-textarea" spellcheck="false" placeholder='{"title": "${esc(doc.title)}", "summary": "...", "children": [...]}'>${esc(existingJson)}</textarea></label>
+    <div id="modal-error" role="alert"></div>
+  </div>`, `${doc.mindmap ? button('open-mindmap', 'Quay lại sơ đồ', 'secondary', `data-id="${esc(doc.id)}"`) : button('close-dialog', 'Hủy')}${button('save-mindmap', 'Lưu & Xem sơ đồ', 'primary')}`, true);
+}
+
 function prepareAiDialog(docs: LibraryDocument[]) {
   const subject = currentSubject();
   if (!subject || !docs.length) return;
@@ -1326,12 +1390,15 @@ function showDialog(title: string, body: string, footer = '', wide = false) {
   dialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) closeDialog(); });
   document.body.append(dialog);
   enhanceSelects(dialog);
+  hydrateMediaImages(dialog);
   dialog.showModal();
 }
 function closeDialog(restoreFocus = true) {
   closeCustomSelect();
   activeQuestionEditor?.destroy();
   activeQuestionEditor = null;
+  activeMindMap?.destroy();
+  activeMindMap = null;
   replacingBank = null;
   const dialog = document.querySelector('dialog');
   dialog?.close();
@@ -1346,7 +1413,10 @@ function importDialog() {
   staged = null;
   duplicateReview = null;
   importIssue = null;
-  showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn file JSON hoặc dán nội dung.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Tối đa 20 MB</span></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
+  importIssueFile = null;
+  importedMediaCount = 0;
+  pendingImportFiles = [];
+  showDialog('Nạp ngân hàng câu hỏi', `<div id="import-form"><p class="modal-intro">Chọn môn đã có, sau đó chọn một hoặc nhiều file JSON / gói ZIP (hoặc kéo thả vào đây) hoặc dán nội dung. Ảnh đính kèm từ URL mạng, file máy hoặc trong ZIP sẽ tự động lưu vào kho dữ liệu.</p><label>Môn học<select id="import-target">${data.subjects.map(s => `<option value="${esc(s.id)}"${selected(s.id, subjectId)}>${esc(s.name)}</option>`).join('')}</select></label><label class="form-row" id="import-mode-label">Cách nạp<select id="import-mode"><option value="append">Thêm</option><option value="replace">Ghi đè</option></select></label><div class="import-file-row">${button('choose-json', `${icon('upload')} Chọn file JSON / ZIP`)}${button('sample', 'Tải mẫu', 'text')}<span class="hint" id="file-name">Hỗ trợ nhiều file .json &amp; .zip</span></div><div id="import-file-list" class="import-file-list" hidden></div><label>Nội dung JSON<textarea id="json-input" spellcheck="false"></textarea></label><div id="import-preview" aria-live="polite"></div></div><div id="import-confirmation" hidden></div><div id="modal-error" role="alert"></div>`, `<div id="import-controls" class="import-footer">${button('close-dialog', 'Hủy')}${button('validate-json', 'Kiểm tra JSON')}${button('confirm-import', 'Nạp câu hỏi', 'primary', 'disabled')}</div><div id="import-confirm-actions" class="import-footer" hidden>${button('cancel-replace-import', 'Hủy')}${button('confirm-replace-import', 'Xác nhận ghi đè', 'danger-solid')}</div>`, true);
 }
 function showImportConfirmation(show: boolean) {
   document.querySelector<HTMLElement>('#import-form')!.hidden = show;
@@ -1377,8 +1447,17 @@ async function saveImportedQuestions(target: string, questions: Question[], repl
   });
   subjectId = target; settings.count = Math.min(20, currentSubject()!.questions.length);
   settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()!.questions.length) }];
-  staged = null; duplicateReview = null; previews.clear(); resetFilters(); closeDialog(); view = 'bank'; render();
+  staged = null; duplicateReview = null; pendingImportFiles = []; importIssueFile = null; previews.clear(); resetFilters(); closeDialog(); view = 'bank'; render();
   notify(replacing ? 'Đã ghi đè ngân hàng câu hỏi.' : 'Đã thêm câu hỏi vào ngân hàng.');
+}
+async function pickFiles(accept: string): Promise<File[]> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = accept; input.multiple = true;
+    input.addEventListener('change', () => { resolve([...(input.files ?? [])]); input.remove(); }, { once: true });
+    input.addEventListener('cancel', () => { resolve([]); input.remove(); }, { once: true });
+    input.click();
+  });
 }
 async function pickFile(accept: string): Promise<File | null> {
   return new Promise(resolve => {
@@ -1389,18 +1468,119 @@ async function pickFile(accept: string): Promise<File | null> {
     input.click();
   });
 }
-async function loadJsonFile(file: File) {
-  if (file.size > 20 * 1024 * 1024) throw new Error('File JSON vượt quá 20 MB.');
-  if (!/\.json$/i.test(file.name)) throw new Error('Vui lòng chọn file .json.');
-  (document.querySelector('#json-input') as HTMLTextAreaElement).value = await file.text();
-  document.querySelector('#file-name')!.textContent = file.name;
+function renderImportFileList() {
+  const list = document.querySelector<HTMLElement>('#import-file-list');
+  const label = document.querySelector<HTMLElement>('#file-name');
+  const textarea = document.querySelector<HTMLTextAreaElement>('#json-input');
+  if (!list || !label || !textarea) return;
+  if (!pendingImportFiles.length) {
+    list.hidden = true;
+    list.innerHTML = '';
+    textarea.placeholder = '';
+    if (!textarea.value.trim()) label.textContent = 'Hỗ trợ nhiều file .json & .zip';
+    return;
+  }
+  const totalSize = pendingImportFiles.reduce((sum, item) => sum + item.size, 0);
+  label.textContent = `${pendingImportFiles.length} file đã chọn · ${formatFileSize(totalSize)}`;
+  textarea.value = '';
+  textarea.placeholder = `Đã chọn ${pendingImportFiles.length} file đề thi. Bấm "Kiểm tra JSON" để kiểm tra toàn bộ (và tự lưu ảnh đính kèm), hoặc dán nội dung JSON vào đây để thay thế.`;
+  list.hidden = false;
+  list.innerHTML = `<div class="import-file-list-head"><span class="hint">Danh sách file sẽ nạp (${pendingImportFiles.length})</span>${button('clear-import-files', 'Xóa tất cả', 'text')}</div><ul class="import-file-chips">${pendingImportFiles.map((item, idx) => `<li class="import-file-chip"><span><strong>${esc(item.name)}</strong> <small>${formatFileSize(item.size)}</small></span>${button('remove-import-file', '×', 'icon-button', `data-index="${idx}" aria-label="Bỏ file ${esc(item.name)}"`)}</li>`).join('')}</ul>`;
+}
+type NativePickedImportFile = { name: string; dir: string; size: number; isZip: boolean; text?: string; bytes?: number[] };
+async function unpackZipToPending(zipName: string, bytes: Uint8Array): Promise<PendingImportFile[]> {
+  const zipFiles = await readZip(bytes);
+  const decoder = new TextDecoder('utf-8');
+  const jsonPaths = [...zipFiles.keys()]
+    .filter(path => /\.json$/i.test(path) && !/(^|\/)manifest\.json$/i.test(path) && !path.startsWith('__MACOSX/'))
+    .sort((a, b) => a.localeCompare(b, 'vi'));
+  if (!jsonPaths.length) throw new Error(`File ZIP “${zipName}” không chứa file .json câu hỏi nào.`);
+  return jsonPaths.map(path => {
+    const raw = zipFiles.get(path)!;
+    const slash = path.lastIndexOf('/');
+    return {
+      name: `${zipName} › ${path}`,
+      text: decoder.decode(raw),
+      size: raw.byteLength,
+      zipFiles,
+      zipJsonDir: slash >= 0 ? path.slice(0, slash) : '',
+    };
+  });
+}
+function mergePendingImportFiles(loaded: PendingImportFile[]) {
+  const maxTotal = 50 * 1024 * 1024;
+  const next = [...pendingImportFiles];
+  for (const item of loaded) {
+    const existingIndex = next.findIndex(old => old.name === item.name && old.size === item.size);
+    if (existingIndex >= 0) next[existingIndex] = item;
+    else next.push(item);
+  }
+  const totalSize = next.reduce((sum, item) => sum + item.size, 0);
+  if (totalSize > maxTotal) throw new Error('Tổng dung lượng các file JSON vượt quá 50 MB.');
+  pendingImportFiles = next;
+  renderImportFileList();
   invalidateImport();
+}
+async function loadNativeImportFiles(picked: NativePickedImportFile[]) {
+  if (!picked.length) return;
+  const loaded: PendingImportFile[] = [];
+  for (const item of picked) {
+    if (item.isZip) {
+      loaded.push(...await unpackZipToPending(item.name, new Uint8Array(item.bytes ?? [])));
+    } else {
+      loaded.push({ name: item.name, text: item.text ?? '', size: item.size, baseDir: item.dir || undefined });
+    }
+  }
+  mergePendingImportFiles(loaded);
+}
+async function loadJsonFiles(files: File[]) {
+  if (!files.length) return;
+  const maxJson = 20 * 1024 * 1024;
+  const maxZip = 100 * 1024 * 1024;
+  for (const file of files) {
+    if (/\.zip$/i.test(file.name)) {
+      if (file.size > maxZip) throw new Error(`File ZIP “${file.name}” vượt quá 100 MB.`);
+    } else if (/\.json$/i.test(file.name)) {
+      if (file.size > maxJson) throw new Error(`File “${file.name}” vượt quá 20 MB.`);
+    } else {
+      throw new Error(`File “${file.name}” không phải định dạng .json hoặc .zip.`);
+    }
+  }
+  if (files.length === 1 && !pendingImportFiles.length && /\.json$/i.test(files[0].name)) {
+    const file = files[0];
+    (document.querySelector('#json-input') as HTMLTextAreaElement).value = await file.text();
+    document.querySelector('#file-name')!.textContent = file.name;
+    renderImportFileList();
+    invalidateImport();
+    return;
+  }
+  const loaded: PendingImportFile[] = [];
+  for (const file of files) {
+    if (/\.zip$/i.test(file.name)) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      loaded.push(...await unpackZipToPending(file.name, bytes));
+    } else {
+      loaded.push({ name: file.name, text: await file.text(), size: file.size });
+    }
+  }
+  mergePendingImportFiles(loaded);
+}
+async function pickAndLoadImportFiles() {
+  if (window.__TAURI__) {
+    const picked = await invoke<NativePickedImportFile[]>('pick_import_files');
+    if (picked.length) await loadNativeImportFiles(picked);
+    return;
+  }
+  const files = await pickFiles('.json,.zip,application/json,application/zip');
+  if (files.length) await loadJsonFiles(files);
 }
 function field(id: string) { return (document.getElementById(id) as HTMLInputElement).value; }
 function invalidateImport() {
   staged = null;
   duplicateReview = null;
   importIssue = null;
+  importIssueFile = null;
+  importedMediaCount = 0;
   document.querySelector('#import-preview')?.replaceChildren();
   document.querySelector('#modal-error')?.replaceChildren();
   const confirm = document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]');
@@ -1418,19 +1598,57 @@ function importIssueContext(issue: QuestionImportError) {
 
 async function validateImport() {
   invalidateImport();
-  if (new Blob([field('json-input')]).size > 20 * 1024 * 1024) throw new Error('Nội dung JSON vượt quá 20 MB.');
-  let parsed: unknown;
-  try { parsed = JSON.parse(field('json-input').replace(/^\uFEFF/, '')); } catch { throw new Error('JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.'); }
-  try { staged = normalizeQuestionImport(parsed, true); }
-  catch (error) {
-    if (!(error instanceof QuestionImportError)) throw error;
-    importIssue = error;
-    importSummary();
-    const subject = data.subjects.find(s => s.id === field('import-target'));
-    const { topic, id } = importIssueContext(error);
-    await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
-    return;
+  let totalImportedImages = 0;
+  if (pendingImportFiles.length) {
+    const combined: Question[] = [];
+    for (const item of pendingImportFiles) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(item.text.replace(/^\uFEFF/, '')); }
+      catch { throw new Error(`File “${item.name}”: JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.`); }
+      let localized: unknown;
+      try {
+        const res = await localizeImportPayloadImages(parsed, {
+          baseDir: item.baseDir,
+          zipFiles: item.zipFiles,
+          zipJsonDir: item.zipJsonDir,
+        });
+        localized = res.payload;
+        totalImportedImages += res.importedCount;
+      } catch (error) {
+        throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+      }
+      try { combined.push(...normalizeQuestionImport(localized, true)); }
+      catch (error) {
+        if (!(error instanceof QuestionImportError)) throw new Error(`File “${item.name}”: ${(error as Error).message}`);
+        importIssue = error;
+        importIssueFile = item.name;
+        importSummary();
+        const subject = data.subjects.find(s => s.id === field('import-target'));
+        const { topic, id } = importIssueContext(error);
+        await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${item.name} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
+        return;
+      }
+      if (combined.length > 10000) throw new Error('Tổng số câu hỏi vượt quá giới hạn 10.000 câu cho mỗi lần nạp.');
+    }
+    staged = combined;
+  } else {
+    if (new Blob([field('json-input')]).size > 20 * 1024 * 1024) throw new Error('Nội dung JSON vượt quá 20 MB.');
+    let parsed: unknown;
+    try { parsed = JSON.parse(field('json-input').replace(/^\uFEFF/, '')); } catch { throw new Error('JSON sai cú pháp. Hãy kiểm tra dấu ngoặc, dấu phẩy và dấu nháy kép.'); }
+    const res = await localizeImportPayloadImages(parsed);
+    totalImportedImages += res.importedCount;
+    try { staged = normalizeQuestionImport(res.payload, true); }
+    catch (error) {
+      if (!(error instanceof QuestionImportError)) throw error;
+      importIssue = error;
+      importSummary();
+      const subject = data.subjects.find(s => s.id === field('import-target'));
+      const { topic, id } = importIssueContext(error);
+      await logIssues('Kiểm tra JSON', [{ reason: `${subject?.name ?? 'Môn đã chọn'} › ${topic}${id ? ` · ID ${id}` : ''} · ${error.message}` }]);
+      return;
+    }
   }
+  importedMediaCount = totalImportedImages;
   data = await readData();
   importSummary();
   document.querySelector('#modal-error')!.textContent = '';
@@ -1441,7 +1659,7 @@ function importSummary() {
     const { source, topic, id } = importIssueContext(importIssue);
     const choices = Array.isArray(source.options) ? source.options.slice(0, 12).map(value =>
       `<li>${esc(excerpt(typeof value === 'object' && value ? value.text : value, 400))}</li>`).join('') : '';
-    document.querySelector('#import-preview')!.innerHTML = `<div class="inline-error"><details><summary><strong>${esc(target?.name)} › ${esc(topic)} · Câu ${importIssue.index + 1}${id ? ` · ID ${esc(id)}` : ''}</strong><br>${esc(importIssue.reason)} · Xem nhanh</summary><p>${esc(excerpt(source.question, 1000) || 'Thiếu nội dung câu hỏi.')}</p>${choices ? `<ol type="A">${choices}</ol>` : ''}</details></div>`;
+    document.querySelector('#import-preview')!.innerHTML = `<div class="inline-error"><details><summary><strong>${esc(target?.name)} › ${importIssueFile ? `${esc(importIssueFile)} › ` : ''}${esc(topic)} · Câu ${importIssue.index + 1}${id ? ` · ID ${esc(id)}` : ''}</strong><br>${esc(importIssue.reason)} · Xem nhanh</summary><p>${esc(excerpt(source.question, 1000) || 'Thiếu nội dung câu hỏi.')}</p>${choices ? `<ol type="A">${choices}</ol>` : ''}</details></div>`;
     return;
   }
   if (!staged || !target) return;
@@ -1472,10 +1690,13 @@ function importSummary() {
       </select></label></details>`;
   }).join('');
   const pages = Math.ceil(review.matches.length / 12);
-  document.querySelector('#import-preview')!.innerHTML = `<div class="import-preview"><strong>${icon('check')} JSON hợp lệ · ${staged.length} câu hỏi</strong><div><span>${staged.length - review.matches.length} câu mới</span><span>${exact} câu trùng</span><span>${similar} câu gần giống</span></div><p class="hint">${summary}</p></div>
+  const fileCountNote = pendingImportFiles.length > 1 ? ` từ ${pendingImportFiles.length} file` : '';
+  const mediaNote = importedMediaCount > 0 ? `<span>${importedMediaCount} ảnh đã lưu vào kho cục bộ</span>` : '';
+  document.querySelector('#import-preview')!.innerHTML = `<div class="import-preview"><strong>${icon('check')} JSON hợp lệ · ${staged.length} câu hỏi${fileCountNote}</strong><div><span>${staged.length - review.matches.length} câu mới</span><span>${exact} câu trùng</span><span>${similar} câu gần giống</span>${mediaNote}</div><p class="hint">${summary}</p></div>
     ${rows ? `<div class="duplicate-list"><p class="hint">${replacing ? 'Khi ghi đè, hãy chọn cách xử lý từng câu gần giống.' : 'Mặc định nạp các câu trong file. Mở từng mục nếu muốn so sánh hoặc bỏ qua.'}</p>${rows}
       ${pages > 1 ? `<div class="preset-actions">${button('duplicates-previous', 'Trang trước', 'secondary', review.page === 0 ? 'disabled' : '')}<span>${review.page + 1}/${pages}</span>${button('duplicates-next', 'Trang sau', 'secondary', review.page + 1 === pages ? 'disabled' : '')}</div>` : ''}
     </div>` : ''}<p id="duplicate-status" class="hint" role="status"></p>`;
+  hydrateMediaImages(document.querySelector('#import-preview')!);
   refreshDuplicateStatus();
 }
 
@@ -1514,10 +1735,13 @@ function excerpt(value: unknown, limit = 160): string {
   const text = /<[a-z][\s\S]*>/i.test(value) ? plainTextFromHtml(value) : value.trim();
   return text.length > limit ? text.slice(0, limit) + '…' : text;
 }
-function download(name: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json;charset=utf-8' }));
+function downloadBlob(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function download(name: string, value: unknown) {
+  downloadBlob(name, new Blob([JSON.stringify(value, null, 2)], { type: 'application/json;charset=utf-8' }));
 }
 function sample() {
   download('exam-studio-mau.json', [
@@ -2237,8 +2461,23 @@ async function handleAction(action: string, element: HTMLElement) {
       notify('Đã lưu câu hỏi.'); break;
     }
     case 'import': requireBank(); importDialog(); break;
-    case 'import-file': requireBank(); importDialog(); { const file = await pickFile('.json,application/json'); if (file) await loadJsonFile(file); } break;
-    case 'choose-json': { const file = await pickFile('.json,application/json'); if (file) await loadJsonFile(file); break; }
+    case 'import-file': requireBank(); importDialog(); await pickAndLoadImportFiles(); break;
+    case 'choose-json': await pickAndLoadImportFiles(); break;
+    case 'remove-import-file': {
+      const idx = Number(element.dataset.index);
+      if (Number.isInteger(idx) && idx >= 0 && idx < pendingImportFiles.length) {
+        pendingImportFiles.splice(idx, 1);
+        renderImportFileList();
+        invalidateImport();
+      }
+      break;
+    }
+    case 'clear-import-files': {
+      pendingImportFiles = [];
+      renderImportFileList();
+      invalidateImport();
+      break;
+    }
     case 'sample': sample(); break;
     case 'close-dialog': closeDialog(); break;
     case 'preferences': await refreshNativeSettings(); preferencesDialog(); break;
@@ -2420,7 +2659,13 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'confirm-delete-attempt': await commit(d => { d.history = d.history.filter(a => a.id !== id); }); closeDialog(); render(); notify('Đã xóa lượt làm.'); break;
     case 'clear-history': confirmDialog('Xóa toàn bộ lịch sử?', `${data.history.length} lượt làm sẽ bị xóa. Bạn có thể xuất bản sao lưu trong Cài đặt trước khi thực hiện.`, 'confirm-clear-history', 'Xóa lịch sử', '', true); break;
     case 'confirm-clear-history': await commit(d => { d.history = []; }); closeDialog(); render(); break;
-    case 'export-subject': download(`${currentSubject()!.name.replace(/[^\p{L}\p{N}_-]/gu, '-')}.json`, currentSubject()!.questions.map(({ storageKey, ...question }) => question)); break;
+    case 'export-subject': {
+      const subject = currentSubject()!;
+      const bundle = await buildSubjectZipBundle(subject);
+      downloadBlob(bundle.fileName, new Blob([new Uint8Array(bundle.zipBytes)], { type: 'application/zip' }));
+      notify(`Đã xuất gói ZIP “${bundle.fileName}” (${bundle.questionCount} câu, ${bundle.topicCount} chủ đề${bundle.imageCount ? `, ${bundle.imageCount} ảnh` : ''}).`);
+      break;
+    }
     case 'backup': data = await readData(); download(`exam-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, data); notify('Đã tạo file sao lưu để tải xuống.'); break;
     case 'restore': {
       const file = await pickFile('.json,application/json');
@@ -2473,6 +2718,60 @@ async function handleAction(action: string, element: HTMLElement) {
       closeDialog();
       render();
       notify(dupes ? `Đã thêm ${added} tài liệu mới (${dupes} file trùng nội dung đã được gộp).` : `Đã thêm ${added} tài liệu vào thư viện.`);
+      break;
+    }
+    case 'open-mindmap': mindmapViewerDialog(id); break;
+    case 'copy-mindmap-prompt': {
+      const doc = libraryDocs.find(d => d.id === mindmapDocId);
+      const subject = currentSubject();
+      if (!doc || !subject) throw new Error('Không tìm thấy tài liệu.');
+      const prompt = buildMindMapAiPrompt(subject.name, doc.title, doc.fileName);
+      await navigator.clipboard.writeText(prompt);
+      notify('Đã sao chép Prompt tạo Mind Map! Dán vào AI chat kèm tài liệu rồi dán JSON vào ô bên dưới.');
+      break;
+    }
+    case 'pick-mindmap-json': {
+      const file = await pickFile('.json,application/json');
+      if (!file) return;
+      const text = (await file.text()).replace(/^\uFEFF/, '');
+      const box = document.querySelector<HTMLTextAreaElement>('#mindmap-json-input');
+      if (box) box.value = text;
+      notify(`Đã nạp nội dung từ “${file.name}”.`);
+      break;
+    }
+    case 'auto-mindmap-md': {
+      const doc = libraryDocs.find(d => d.id === mindmapDocId);
+      if (!doc) throw new Error('Không tìm thấy tài liệu.');
+      const blob = await getDocumentBlob(doc.assetId, doc.id, doc.mime);
+      if (!blob) throw new Error('Không đọc được nội dung file.');
+      const text = await blob.text();
+      const generated = markdownToMindMap(doc.title, text);
+      const box = document.querySelector<HTMLTextAreaElement>('#mindmap-json-input');
+      if (box) box.value = JSON.stringify(generated, null, 2);
+      notify('Đã tạo nhanh cấu trúc cây từ nội dung file! Bấm "Lưu & Xem sơ đồ" để mở.');
+      break;
+    }
+    case 'save-mindmap': {
+      const doc = libraryDocs.find(d => d.id === mindmapDocId);
+      if (!doc) throw new Error('Không tìm thấy tài liệu.');
+      const parsed = parseMindMapJson(field('mindmap-json-input'));
+      await saveLibraryDocument({ ...doc, mindmap: parsed, updatedAt: Date.now() });
+      await refreshLibrary();
+      render();
+      mindmapViewerDialog(doc.id);
+      notify('Đã lưu sơ đồ tổng hợp.');
+      break;
+    }
+    case 'clear-mindmap': {
+      const doc = libraryDocs.find(d => d.id === mindmapDocId);
+      if (!doc) throw new Error('Không tìm thấy tài liệu.');
+      const next = { ...doc, updatedAt: Date.now() };
+      delete next.mindmap;
+      await saveLibraryDocument(next);
+      await refreshLibrary();
+      closeDialog();
+      render();
+      notify('Đã xóa sơ đồ tổng hợp của tài liệu.');
       break;
     }
     case 'open-doc': await openLibraryDocument(id, false); break;
@@ -2570,7 +2869,12 @@ async function handleAction(action: string, element: HTMLElement) {
     }
     case 'preview-dynamic': previews.delete(`${subjectId}/${id}`); render(); break;
     case 'copy-code': await navigator.clipboard.writeText(element.closest('.code-block')!.querySelector('code')!.textContent!); notify('Đã sao chép code.'); break;
-    case 'image': showDialog('Ảnh câu hỏi', `<figure class="lightbox"><img src="${esc(element.dataset.src)}" alt="${esc(element.dataset.caption || 'Ảnh câu hỏi')}" referrerpolicy="no-referrer"><figcaption>${esc(element.dataset.caption)}</figcaption></figure>`, '', true); break;
+    case 'image': {
+      const rawSrc = element.dataset.src ?? '';
+      const displaySrc = isMediaUri(rawSrc) ? (await resolveMediaDisplayUrl(rawSrc) ?? rawSrc) : rawSrc;
+      showDialog('Ảnh câu hỏi', `<figure class="lightbox"><img src="${esc(displaySrc)}" alt="${esc(element.dataset.caption || 'Ảnh câu hỏi')}" referrerpolicy="no-referrer"><figcaption>${esc(element.dataset.caption)}</figcaption></figure>`, '', true);
+      break;
+    }
     case 'font-smaller': case 'font-larger': fontSize = Math.max(16, Math.min(24, fontSize + (action === 'font-larger' ? 1 : -1))); setPreference('font-size', String(fontSize)); applyTheme(); break;
   }
 }
@@ -2633,7 +2937,13 @@ document.addEventListener('input', event => {
     }
   }
   if (target.id === 'history-search') { historyQuery = target.value; historyPage = 0; render(); }
-  if (target.id === 'json-input') invalidateImport();
+  if (target.id === 'json-input') {
+    if (pendingImportFiles.length) {
+      pendingImportFiles = [];
+      renderImportFileList();
+    }
+    invalidateImport();
+  }
   if (target.closest('#question-editor')) {
     document.querySelector('#modal-error')?.replaceChildren();
     document.querySelector<HTMLElement>('#editor-preview')!.hidden = true;
@@ -2795,13 +3105,29 @@ document.addEventListener('keydown', event => {
   if (view === 'exam' && /^[1-9]$/.test(event.key)) action = root.querySelector(`[data-action="answer"][data-index="${Number(event.key) - 1}"]`);
   if (action && !action.hasAttribute('disabled')) { event.preventDefault(); action.click(); }
 });
-document.addEventListener('dragover', event => { if (view === 'bank' && !data.subjects.length) { event.preventDefault(); document.querySelector('#drop-zone')?.classList.add('dragging'); } });
-document.addEventListener('dragleave', event => { if (!event.relatedTarget) document.querySelector('#drop-zone')?.classList.remove('dragging'); });
+document.addEventListener('dragover', event => {
+  const importForm = (event.target as HTMLElement | null)?.closest<HTMLElement>('#import-form');
+  if (importForm && !busy) { event.preventDefault(); importForm.classList.add('is-dragover'); return; }
+  if (view === 'bank' && !data.subjects.length) { event.preventDefault(); document.querySelector('#drop-zone')?.classList.add('dragging'); }
+});
+document.addEventListener('dragleave', event => {
+  const importForm = (event.target as HTMLElement | null)?.closest<HTMLElement>('#import-form');
+  if (importForm && !importForm.contains(event.relatedTarget as Node | null)) importForm.classList.remove('is-dragover');
+  if (!event.relatedTarget) document.querySelector('#drop-zone')?.classList.remove('dragging');
+});
 document.addEventListener('drop', async event => {
+  const importForm = (event.target as HTMLElement | null)?.closest<HTMLElement>('#import-form');
+  if (importForm && !busy) {
+    event.preventDefault();
+    importForm.classList.remove('is-dragover');
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length) { try { await loadJsonFiles(files); } catch (error) { document.querySelector('#modal-error')!.textContent = (error as Error).message; } }
+    return;
+  }
   event.preventDefault();
   if (view !== 'bank' || data.subjects.length || busy) return;
-  const file = event.dataTransfer?.files[0];
-  if (file) { importDialog(); try { await loadJsonFile(file); } catch (error) { document.querySelector('#modal-error')!.textContent = (error as Error).message; } }
+  const files = [...(event.dataTransfer?.files ?? [])];
+  if (files.length) { importDialog(); try { await loadJsonFiles(files); } catch (error) { document.querySelector('#modal-error')!.textContent = (error as Error).message; } }
 });
 document.addEventListener('dragover', event => {
   const zone = (event.target as HTMLElement | null)?.closest<HTMLElement>('#lib-drop-zone');

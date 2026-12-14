@@ -8,7 +8,7 @@ import type { AppData } from '../src/types.ts';
 
 const bundle = await build({
   entryPoints: ['src/main.ts'], bundle: true, write: false, format: 'iife',
-  loader: { '.css': 'empty' }, define: { 'import.meta.env.BASE_URL': '"/"' },
+  loader: { '.css': 'empty' }, define: { 'import.meta.env.BASE_URL': '"/"', 'import.meta.env.DEV': 'false' },
 });
 const script = bundle.outputFiles[0].text;
 const fixture = [
@@ -776,5 +776,48 @@ test('subject rename suggests matching names and confirms merging into an existi
     assert.equal(result.subjects.length, 1);
     assert.equal(result.subjects[0].id, target);
     assert.equal(result.subjects[0].questions.length, 3);
+  } finally { app.dom.window.close(); }
+});
+
+test('multi-file JSON import merges files, reports per-file errors, and supports removing files', async () => {
+  const app = await openApp();
+  const makeJsonFile = (name: string, payload: unknown) => {
+    const content = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    return { name, size: Buffer.byteLength(content, 'utf8'), text: async () => content };
+  };
+  const dropOntoImport = async (files: ReturnType<typeof makeJsonFile>[]) => {
+    const form = app.w.document.querySelector('#import-form')!;
+    const event = new app.w.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files } });
+    form.dispatchEvent(event);
+    await new Promise(resolve => setTimeout(resolve, 30));
+  };
+  try {
+    await app.click('go-bank');
+    await app.click('choose-subject'); await app.click('create-catalog');
+    app.change('#catalog-name', 'Hệ điều hành'); await app.click('save-catalog-name'); await app.click('close-dialog');
+    await app.click('import');
+
+    await dropOntoImport([
+      makeJsonFile('chu-de-1.json', [fixture[0]]),
+      makeJsonFile('chu-de-loi.json', [{ id: 'bad-1', topic: 'Process Management', question: 'Thiếu đáp án' }]),
+      makeJsonFile('chu-de-2.json', [fixture[1], fixture[2]]),
+    ]);
+    assert.equal(app.w.document.querySelectorAll('.import-file-chip').length, 3);
+
+    await app.click('validate-json');
+    assert.match(app.w.document.querySelector('#import-preview')!.textContent!, /chu-de-loi\.json.*Process Management.*Câu 1.*bad-1/);
+    assert.equal(app.w.document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!.disabled, true);
+
+    await app.click('remove-import-file', '[data-index="1"]');
+    assert.equal(app.w.document.querySelectorAll('.import-file-chip').length, 2);
+
+    await app.click('validate-json');
+    assert.match(app.w.document.querySelector('#import-preview')!.textContent!, /3 câu hỏi từ 2 file/);
+    assert.equal(app.w.document.querySelector<HTMLButtonElement>('[data-action="confirm-import"]')!.disabled, false);
+
+    await app.click('confirm-import');
+    const saved = await app.stored();
+    assert.equal(saved.subjects[0].questions.length, 3);
   } finally { app.dom.window.close(); }
 });

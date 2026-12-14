@@ -109,6 +109,7 @@ impl Database {
             ("workspace", "notifications", "ALTER TABLE workspace ADD COLUMN notifications TEXT"),
             ("subjects", "created_at", "ALTER TABLE subjects ADD COLUMN created_at INTEGER"),
             ("questions", "identity", "ALTER TABLE questions ADD COLUMN identity TEXT"),
+            ("documents", "mindmap_json", "ALTER TABLE documents ADD COLUMN mindmap_json TEXT"),
         ] {
             add_column(&tx, table, column, migration)?;
         }

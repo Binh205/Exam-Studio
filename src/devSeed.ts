@@ -1,5 +1,6 @@
 import { normalizeQuestions } from './engine';
-import { addLibraryFile, listLibraryDocuments } from './library';
+import { addLibraryFile, listLibraryDocuments, saveLibraryDocument } from './library';
+import type { MindMapNode } from './mindmap';
 import type { AppData, Attempt, Subject } from './types';
 
 export const DEV_SEED_SUBJECT_ID = 'dev-seed-rich-editor';
@@ -290,13 +291,179 @@ startxref
 438
 %%EOF`;
 
+const SAMPLE_CPP_MINDMAP: MindMapNode = {
+  title: 'Con trỏ & Bộ nhớ C++',
+  summary: 'Tổng quan cách quản lý địa chỉ ô nhớ, con trỏ và cấp phát động trong C++.',
+  children: [
+    {
+      title: '1. Con trỏ cơ bản',
+      summary: 'Con trỏ là biến lưu địa chỉ của một biến khác trong bộ nhớ.',
+      children: [
+        { title: 'Toán tử & (Address-of)', summary: 'Lấy địa chỉ ô nhớ của biến, ví dụ: int *p = &a;' },
+        { title: 'Toán tử * (Dereference)', summary: 'Truy cập hoặc thay đổi giá trị tại địa chỉ mà con trỏ trỏ tới (*p += 5).' },
+        { title: 'nullptr', summary: 'Giá trị con trỏ rỗng an toàn từ C++11, tránh truy cập vùng nhớ rác.' },
+      ],
+    },
+    {
+      title: '2. Stack vs Heap',
+      summary: 'Hai vùng nhớ quan trọng khi chương trình C++ thực thi.',
+      children: [
+        { title: 'Bộ nhớ Stack', summary: 'Tự động cấp phát và giải phóng theo scope hàm, tốc độ rất nhanh.' },
+        { title: 'Bộ nhớ Heap', summary: 'Cấp phát động bằng new/new[], tồn tại cho đến khi gọi delete/delete[].' },
+      ],
+    },
+    {
+      title: '3. Cấp phát động & Lỗi hay gặp',
+      summary: 'Các quy tắc tránh rò rỉ bộ nhớ (Memory Leak) và con trỏ treo (Dangling Pointer).',
+      children: [
+        { title: 'Cặp new / delete', summary: 'Dùng cho một đối tượng đơn lẻ (new int → delete p).' },
+        { title: 'Cặp new[] / delete[]', summary: 'Bắt buộc dùng delete[] khi giải phóng mảng động.' },
+        { title: 'Dangling Pointer', summary: 'Gán p = nullptr ngay sau khi delete để tránh giải phóng 2 lần.' },
+      ],
+    },
+  ],
+};
+
+const SAMPLE_SQL_MINDMAP: MindMapNode = {
+  title: 'SQL & Chuẩn hóa CSDL',
+  summary: 'Tóm tắt trọng tâm truy vấn SQL, chuẩn hóa 3NF và tối ưu bằng Index.',
+  children: [
+    {
+      title: '1. Truy vấn SQL',
+      summary: 'Thứ tự thực thi: FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY.',
+      children: [
+        { title: 'WHERE vs HAVING', summary: 'WHERE lọc từng dòng trước khi gom nhóm; HAVING lọc sau khi GROUP BY.' },
+        { title: 'INNER / LEFT JOIN', summary: 'INNER JOIN lấy phần giao; LEFT JOIN giữ toàn bộ bản ghi bảng trái.' },
+      ],
+    },
+    {
+      title: '2. Chuẩn hóa 1NF → 3NF',
+      summary: 'Giảm dư thừa dữ liệu và tránh dị thường cập nhật.',
+      children: [
+        { title: '1NF', summary: 'Mỗi ô chỉ chứa giá trị nguyên tố (atomic), không lặp nhóm.' },
+        { title: '2NF', summary: 'Đạt 1NF và không có phụ thuộc hàm bộ phận vào khóa phức hợp.' },
+        { title: '3NF', summary: 'Đạt 2NF và loại bỏ phụ thuộc bắc cầu giữa các thuộc tính không khóa.' },
+      ],
+    },
+    {
+      title: '3. Indexing (B-Tree)',
+      summary: 'Tăng tốc truy vấn tìm kiếm và range query với độ phức tạp O(log n).',
+      children: [
+        { title: 'B-Tree / B+Tree', summary: 'Cấu trúc mặc định của SQLite và PostgreSQL cho cả = và BETWEEN.' },
+      ],
+    },
+  ],
+};
+
+const SAMPLE_DEEP_10_MINDMAP: MindMapNode = {
+  title: 'Kiến trúc Hệ thống (Cây 10 cấp)',
+  summary: 'Test case sơ đồ cây độ cao 10 cấp để kiểm tra hiệu ứng mở rộng, thu gọn và kéo/zoom mượt mà.',
+  children: [
+    {
+      title: 'Cấp 1 · Tầng Ứng dụng',
+      summary: 'Giao tiếp giữa người dùng và dịch vụ qua HTTP/HTTPS, WebSocket, gRPC.',
+      children: [
+        {
+          title: 'Cấp 2 · Giao thức HTTP',
+          summary: 'Giao thức truyền siêu văn bản cho Web và REST API.',
+          children: [
+            {
+              title: 'Cấp 3 · HTTP/2 & HTTP/3',
+              summary: 'Hỗ trợ multiplexing, nén header HPACK/QPACK và giảm độ trễ.',
+              children: [
+                {
+                  title: 'Cấp 4 · Bảo mật TLS 1.3',
+                  summary: 'Mã hóa đường truyền chỉ với 1-RTT handshake.',
+                  children: [
+                    {
+                      title: 'Cấp 5 · Trao đổi khóa ECDHE',
+                      summary: 'Đảm bảo Forward Secrecy cho từng phiên kết nối.',
+                      children: [
+                        {
+                          title: 'Cấp 6 · Chứng chỉ X.509',
+                          summary: 'Xác thực danh tính máy chủ qua chuỗi tin cậy CA.',
+                          children: [
+                            {
+                              title: 'Cấp 7 · Kiểm tra OCSP',
+                              summary: 'Xác minh chứng chỉ chưa bị thu hồi theo thời gian thực.',
+                              children: [
+                                {
+                                  title: 'Cấp 8 · Mã hóa đối xứng AES-GCM',
+                                  summary: 'Mã hóa dữ liệu ứng dụng tốc độ cao kèm thẻ xác thực.',
+                                  children: [
+                                    {
+                                      title: 'Cấp 9 · Khung dữ liệu Frame',
+                                      summary: 'Chia nhỏ payload thành các frame có Stream ID.',
+                                      children: [
+                                        { title: 'Cấp 10 · Gói tin cuối (Leaf A)', summary: 'Nút lá ở độ sâu 10 — hoàn tất luồng mã hóa.' },
+                                        { title: 'Cấp 10 · Kiểm tra toàn vẹn (Leaf B)', summary: 'Nút lá ở độ sâu 10 — xác thực tag GCM.' },
+                                      ],
+                                    },
+                                  ],
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                { title: 'Cấp 4 · QUIC trên UDP', summary: 'Loại bỏ Head-of-Line Blocking ở tầng giao vận.' },
+              ],
+            },
+            { title: 'Cấp 3 · REST & GraphQL', summary: 'Hai phong cách thiết kế API phổ biến.' },
+          ],
+        },
+        { title: 'Cấp 2 · Hệ thống phân giải DNS', summary: 'Chuyển tên miền sang địa chỉ IP qua truy vấn đệ quy.' },
+      ],
+    },
+    {
+      title: 'Cấp 1 · Tầng Lưu trữ & CSDL',
+      summary: 'Quản lý dữ liệu bền vững trên ổ đĩa với ACID và WAL.',
+      children: [
+        {
+          title: 'Cấp 2 · SQLite Engine',
+          summary: 'CSDL nhúng không cần server, lưu gọn trong 1 file duy nhất.',
+          children: [
+            { title: 'Cấp 3 · Write-Ahead Log (WAL)', summary: 'Cho phép đọc và ghi đồng thời, phục hồi an toàn khi mất điện.' },
+            { title: 'Cấp 3 · B-Tree Page Cache', summary: 'Tổ chức bảng và index theo trang 4 KB.' },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 export async function seedDevLibraryDocuments(): Promise<void> {
   const existing = await listLibraryDocuments();
+  const existingDoc1 = existing.find(d => d.id === 'dev-doc-1');
+  const existingDoc4 = existing.find(d => d.id === 'dev-doc-4');
+  const existingDoc5 = existing.find(d => d.id === 'dev-doc-5');
+  if (existingDoc1 && !existingDoc1.mindmap) {
+    await saveLibraryDocument({ ...existingDoc1, mindmap: SAMPLE_CPP_MINDMAP, updatedAt: Date.now() });
+  }
+  if (existingDoc4 && !existingDoc4.mindmap) {
+    await saveLibraryDocument({ ...existingDoc4, mindmap: SAMPLE_SQL_MINDMAP, updatedAt: Date.now() });
+  }
+  if (!existingDoc5) {
+    await addLibraryFile({
+      id: 'dev-doc-5',
+      subjectId: DEV_SEED_SUBJECT_ID,
+      file: new Blob(['# Kiến trúc Hệ thống (Test cây 10 cấp)\nFile mẫu dùng để kiểm tra sơ đồ tư duy độ cao 10 cấp.\n'], { type: 'text/markdown' }),
+      fileName: 'kien-truc-he-thong-10-cap.md',
+      title: 'Test Mind Map 10 cấp · Kiến trúc Hệ thống',
+      topics: ['Khối code & Con trỏ'],
+      note: 'Test case sơ đồ cây độ sâu 10 cấp với transition mượt.',
+      createdAt: Date.now(),
+      mindmap: SAMPLE_DEEP_10_MINDMAP,
+    });
+  }
   if (existing.some(d => d.id.startsWith('dev-doc-'))) return;
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
 
-  const samples: Array<{ id: string; subjectId: string; title: string; fileName: string; mime: string; content: string; topics: string[]; note: string; createdAt: number }> = [
+  const samples: Array<{ id: string; subjectId: string; title: string; fileName: string; mime: string; content: string; topics: string[]; note: string; createdAt: number; mindmap?: MindMapNode }> = [
     {
       id: 'dev-doc-1',
       subjectId: DEV_SEED_SUBJECT_ID,
@@ -307,6 +474,7 @@ export async function seedDevLibraryDocuments(): Promise<void> {
       topics: ['Khối code & Con trỏ'],
       note: 'Tài liệu ôn chương 3, dùng tốt để sinh câu hỏi trắc nghiệm code.',
       createdAt: now - day,
+      mindmap: SAMPLE_CPP_MINDMAP,
     },
     {
       id: 'dev-doc-2',
@@ -340,6 +508,7 @@ export async function seedDevLibraryDocuments(): Promise<void> {
       topics: ['SQL cơ bản', 'Chuẩn hóa', 'Indexing'],
       note: 'Tóm tắt trọng tâm thi cuối kỳ.',
       createdAt: now - day,
+      mindmap: SAMPLE_SQL_MINDMAP,
     },
   ];
 
@@ -353,6 +522,7 @@ export async function seedDevLibraryDocuments(): Promise<void> {
       topics: s.topics,
       note: s.note,
       createdAt: s.createdAt,
+      mindmap: s.mindmap,
     });
   }
 }

@@ -3,6 +3,7 @@ import type { AppData, Attempt, Difficulty, ExamSettings, Question, Rule } from 
 import { validExamPreset } from './presets.ts';
 import { codeSlots, contentParts, imageSlots, isRichHtmlEmpty, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
 import { validateCustomFont } from './fonts.ts';
+import { isMediaUri } from './media.ts';
 
 type Value = number | string | boolean | null | Value[];
 type Scope = Record<string, Value>;
@@ -135,7 +136,7 @@ export function instantiate(question: Question, random = Math.random): Question 
 }
 
 export function safeImage(source: string): boolean {
-  return !source || /^data:image\/(png|jpe?g|webp|gif);base64,[a-z\d+/=\s]+$/i.test(source) || /^https?:\/\//i.test(source);
+  return !source || /^data:image\/(png|jpe?g|webp|gif);base64,[a-z\d+/=\s]+$/i.test(source) || /^https?:\/\//i.test(source) || isMediaUri(source);
 }
 
 function validateQuestionContent(question: Question) {

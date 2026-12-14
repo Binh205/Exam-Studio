@@ -3,6 +3,7 @@
 mod database;
 mod desktop;
 mod library;
+mod media;
 mod updates;
 
 use std::{path::PathBuf, sync::Mutex};
@@ -240,6 +241,131 @@ async fn set_data_directory(app: tauri::AppHandle, path: PathBuf) -> Result<(), 
     .map_err(|error| error.to_string())?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedImportFile {
+    name: String,
+    dir: String,
+    size: u64,
+    is_zip: bool,
+    text: Option<String>,
+    bytes: Option<Vec<u8>>,
+}
+
+#[tauri::command]
+async fn pick_import_files(app: tauri::AppHandle) -> Result<Vec<PickedImportFile>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("Đề thi (JSON, ZIP)", &["json", "zip"])
+            .set_title("Chọn file JSON hoặc gói ZIP đề thi")
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(paths) = picked else {
+        return Ok(Vec::new());
+    };
+    let mut results = Vec::with_capacity(paths.len());
+    for file_path in paths {
+        let path = file_path.into_path().map_err(|error| error.to_string())?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file.json")
+            .to_string();
+        let dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let meta = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+        let size = meta.len();
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".zip") {
+            if size > 100 * 1024 * 1024 {
+                return Err(format!("File ZIP “{name}” vượt quá 100 MB."));
+            }
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            results.push(PickedImportFile {
+                name,
+                dir,
+                size,
+                is_zip: true,
+                text: None,
+                bytes: Some(bytes),
+            });
+        } else if lower.ends_with(".json") {
+            if size > 20 * 1024 * 1024 {
+                return Err(format!("File JSON “{name}” vượt quá 20 MB."));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            results.push(PickedImportFile {
+                name,
+                dir,
+                size,
+                is_zip: false,
+                text: Some(text),
+                bytes: None,
+            });
+        } else {
+            return Err(format!("File “{name}” không phải định dạng .json hoặc .zip."));
+        }
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+fn media_save_bytes(
+    desktop: State<'_, Desktop>,
+    bytes: Vec<u8>,
+    ext: Option<String>,
+) -> Result<String, String> {
+    let dir = desktop
+        .local
+        .lock()
+        .map_err(|error| error.to_string())?
+        .directory
+        .clone();
+    media::save_image_bytes(&dir, &bytes, ext.as_deref())
+}
+
+#[tauri::command]
+fn media_import_local(
+    desktop: State<'_, Desktop>,
+    path: String,
+    base_dir: Option<String>,
+) -> Result<String, String> {
+    let dir = desktop
+        .local
+        .lock()
+        .map_err(|error| error.to_string())?
+        .directory
+        .clone();
+    media::import_local_image(&dir, &path, base_dir.as_deref())
+}
+
+#[tauri::command]
+async fn media_import_url(desktop: State<'_, Desktop>, url: String) -> Result<String, String> {
+    let dir = desktop
+        .local
+        .lock()
+        .map_err(|error| error.to_string())?
+        .directory
+        .clone();
+    media::import_url_image(&dir, &url).await
+}
+
+#[tauri::command]
+fn media_read_bytes(desktop: State<'_, Desktop>, name: String) -> Result<Vec<u8>, String> {
+    let dir = desktop
+        .local
+        .lock()
+        .map_err(|error| error.to_string())?
+        .directory
+        .clone();
+    media::read_image_bytes(&dir, &name)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -290,6 +416,11 @@ fn main() {
             library_delete_documents_forever,
             library_open_document,
             library_read_document_bytes,
+            pick_import_files,
+            media_save_bytes,
+            media_import_local,
+            media_import_url,
+            media_read_bytes,
             open_data_folder,
             open_feedback,
             desktop_settings,

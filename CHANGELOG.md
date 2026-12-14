@@ -1,5 +1,12 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 14/12/2026 — Exam Studio 0.5.2: Mind Map Tài liệu, Nạp nhiều JSON/ZIP, Lưu ảnh cục bộ & Xuất gói ZIP
+
+- **Sơ đồ tư duy (Mind Map) cho Tài liệu**: Bổ sung trình xem Mind Map tương tác cho tài liệu trong kho, hỗ trợ tạo nhanh từ Markdown, tạo prompt AI và nạp/lưu sơ đồ JSON bền vững trong SQLite & IndexedDB.
+- **Nạp nhiều file `.json` & gói `.zip` cùng lúc**: Hỗ trợ chọn nhiều file hoặc kéo-thả nhiều file `.json` / `.zip` vào hộp thoại *Nạp đề*, hiển thị danh sách file đã chọn, cho phép bỏ lẻ từng file và báo lỗi chính xác theo tên file + số câu.
+- **Tự động lưu ảnh cục bộ (`Library/images/<sha256>.<ext>`)**: Khi nạp file JSON có đính kèm URL ảnh mạng (`http/https`), đường dẫn ảnh local trên máy (tuyệt đối hoặc tương đối cạnh file JSON trên Desktop), hoặc ảnh trong gói `.zip`, app tự động tải/copy vào kho cục bộ, chống trùng SHA-256 và lưu tham chiếu nội bộ `exam-media://` để xem offline 100%.
+- **Xuất ngân hàng đề dạng gói `.zip` để chia sẻ cho team**: Nút *Xuất ZIP* đóng gói toàn bộ môn thành 1 file `.zip` gồm `manifest.json`, từng chủ đề tách riêng `topics/<chu-de>.json` và toàn bộ ảnh đính kèm trong `images/`, sẵn sàng nạp trực tiếp sang máy khác.
+
 ## 13/12/2026 — Exam Studio 0.5.1: Biểu đồ Tiến độ tương tác & Banner Light/Dark
 
 - **Biểu đồ Tiến độ điểm trên Dashboard**: Nâng cấp bảng màu phân biệt rõ 6 môn, hiệu ứng nổi bật đường line đang trỏ & làm mờ (blur) các môn còn lại, kèm thẻ tooltip nổi chi tiết (tên môn, chế độ *Thi thử / Luyện tập*, điểm, số câu sai/đúng/trống, thời gian & thời lượng).

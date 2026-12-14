@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS documents (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   trashed_at INTEGER,
-  original_subject_name TEXT
+  original_subject_name TEXT,
+  mindmap_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_documents_subject ON documents(subject_id);

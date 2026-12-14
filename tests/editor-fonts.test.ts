@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 import { isRichHtmlEmpty, legacyQuestionToEditorFields, plainTextFromHtml, safeImageSource } from '../src/content.ts';
 import { allFontOptions, BUILTIN_FONTS, resolveFontCss, sanitizeFontName, validateCustomFont } from '../src/fonts.ts';
 import { addLibraryFile, buildAiPromptFromDocuments, classifyDocument, deleteLibraryDocumentsForever, formatFileSize, getDocumentBlob, listLibraryDocuments, restoreLibraryDocuments, trashLibraryDocuments } from '../src/library.ts';
+import { buildMindMapAiPrompt, countMindMapNodes, markdownToMindMap, parseMindMapJson } from '../src/mindmap.ts';
 import { normalizeQuestions, validateBackup } from '../src/engine.ts';
 import type { AppData, CustomFont, Question } from '../src/types.ts';
 
@@ -173,4 +174,21 @@ test('document library classifies files, deduplicates by SHA-256, trashes/restor
   await deleteLibraryDocumentsForever([first.doc.id]);
   assert.equal((await listLibraryDocuments()).find(d => d.id === first.doc.id), undefined);
   assert.equal(await getDocumentBlob(first.doc.assetId), undefined);
+});
+
+test('mindmap parses JSON, converts Markdown headings/bullets, and builds AI prompt', () => {
+  const parsed = parseMindMapJson('```json\n{"title":"Root","summary":"Intro","children":[{"title":"Branch A","children":[{"title":"Leaf 1"}]}]}\n```');
+  assert.equal(parsed.title, 'Root');
+  assert.equal(countMindMapNodes(parsed), 3);
+  assert.throws(() => parseMindMapJson('{"title":""}'), /title/);
+
+  const fromMd = markdownToMindMap('Fallback', '# C++\n## Con trỏ\n- Toán tử &: Lấy địa chỉ\n- Toán tử *: Đọc giá trị');
+  assert.equal(fromMd.title, 'C++');
+  assert.equal(fromMd.children?.[0].title, 'Con trỏ');
+  assert.equal(fromMd.children?.[0].children?.[0].title, 'Toán tử &');
+  assert.equal(fromMd.children?.[0].children?.[0].summary, 'Lấy địa chỉ');
+
+  const prompt = buildMindMapAiPrompt('C++', 'Con trỏ', 'cpp.pdf');
+  assert.match(prompt, /Con trỏ/);
+  assert.match(prompt, /cpp\.pdf/);
 });
