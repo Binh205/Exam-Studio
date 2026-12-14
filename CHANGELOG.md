@@ -1,5 +1,11 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 14/12/2026 — Exam Studio 0.5.3: Sửa lỗi đứng app khi giải nén ZIP lớn, thêm thanh tiến trình & nhật ký lỗi
+
+- **Sửa lỗi đứng app khi nạp gói `.zip`**: Khắc phục lỗi deadlock `DecompressionStream` khi giải nén file nén DEFLATE >64 KB (như ảnh PNG trong gói đề `.zip`), giúp giải nén và nạp 30 câu + ảnh trong vài chục mili-giây.
+- **Thanh tiến trình trực tiếp khi nạp đề**: Hiển thị rõ từng bước (*Đang giải nén ZIP…*, *Đang kiểm tra file…*, *Đang lưu ảnh (x/y) vào kho cục bộ…*) trong hộp thoại *Nạp đề*.
+- **File báo lỗi `exam-studio-error.log`**: Mọi lỗi nạp đề, kiểm tra JSON, lưu ảnh hoặc xuất ZIP trên bản Desktop đều tự ghi kèm thời gian vào `<thư mục dữ liệu>/exam-studio-error.log`.
+
 ## 14/12/2026 — Exam Studio 0.5.2: Mind Map Tài liệu, Nạp nhiều JSON/ZIP, Lưu ảnh cục bộ & Xuất gói ZIP
 
 - **Sơ đồ tư duy (Mind Map) cho Tài liệu**: Bổ sung trình xem Mind Map tương tác cho tài liệu trong kho, hỗ trợ tạo nhanh từ Markdown, tạo prompt AI và nạp/lưu sơ đồ JSON bền vững trong SQLite & IndexedDB.
