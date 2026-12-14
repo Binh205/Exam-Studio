@@ -244,6 +244,30 @@ export async function saveLibraryDocument(doc: LibraryDocument): Promise<void> {
   await txDone(tx);
 }
 
+export async function updateLibraryDocumentBytes(doc: LibraryDocument, bytes: Uint8Array): Promise<LibraryDocument> {
+  if (hasTauri()) {
+    return invoke<LibraryDocument>('library_update_document_bytes', {
+      id: doc.id,
+      bytes: Array.from(bytes),
+    });
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const sha256 = await hashBytes(copy.buffer);
+  const updated: LibraryDocument = {
+    ...doc,
+    size: copy.byteLength,
+    sha256,
+    updatedAt: Date.now(),
+  };
+  const db = await openLibraryDb();
+  const tx = db.transaction([DOC_STORE, BLOB_STORE], 'readwrite');
+  tx.objectStore(BLOB_STORE).put(new Blob([copy], { type: doc.mime }), doc.assetId);
+  tx.objectStore(DOC_STORE).put(updated);
+  await txDone(tx);
+  return updated;
+}
+
 export async function trashLibraryDocuments(ids: string[], subjectName?: string): Promise<void> {
   if (hasTauri()) {
     await invoke<void>('library_trash_documents', { ids, subjectName: subjectName ?? null });

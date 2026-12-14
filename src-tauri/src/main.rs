@@ -67,6 +67,20 @@ fn library_update_document(
 }
 
 #[tauri::command]
+fn library_update_document_bytes(
+    desktop: State<'_, Desktop>,
+    id: String,
+    bytes: Vec<u8>,
+) -> Result<library::DocumentRecord, String> {
+    let mut local = desktop.local.lock().map_err(|error| error.to_string())?;
+    let dir = local.directory.clone();
+    let database = local.database().map_err(|error| error.to_string())?;
+    database
+        .update_document_bytes(&dir, &id, &bytes)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn library_trash_documents(
     desktop: State<'_, Desktop>,
     ids: Vec<String>,
@@ -439,6 +453,7 @@ fn main() {
             library_list_documents,
             library_add_document,
             library_update_document,
+            library_update_document_bytes,
             library_trash_documents,
             library_restore_documents,
             library_delete_documents_forever,

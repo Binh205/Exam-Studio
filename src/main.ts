@@ -10,8 +10,10 @@ import { allFontOptions, applyAppFont, DEFAULT_FONT_FAMILY, registerCustomFonts,
 import { mountQuestionEditor, type QuestionEditorController } from './editor';
 import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
 import { closeCustomSelect, enhanceSelects } from './select';
-import { addLibraryFile, buildAiPromptFromDocuments, deleteLibraryDocumentsForever, documentKindLabel, formatFileSize, getDocumentBlob, listLibraryDocuments, openDocumentNative, restoreLibraryDocuments, saveLibraryDocument, trashLibraryDocuments, type DocumentKind, type LibraryDocument } from './library';
+import { addLibraryFile, buildAiPromptFromDocuments, deleteLibraryDocumentsForever, documentKindLabel, formatFileSize, getDocumentBlob, listLibraryDocuments, openDocumentNative, restoreLibraryDocuments, saveLibraryDocument, trashLibraryDocuments, updateLibraryDocumentBytes, type DocumentKind, type LibraryDocument } from './library';
 import { prepareLibraryImports, type PreparedLibraryBatch } from './libraryZip';
+import { docxBytesToMarkdownAndHtml } from './docFormats';
+import { mountDocumentWorkspace, type DocumentEditorController, type DocumentWorkspaceMode } from './docWorkspace';
 import { buildMindMapAiPrompt, countMindMapNodes, markdownToMindMap, mountMindMapViewer, parseMindMapJson, type MindMapController } from './mindmap';
 import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
 import { validExamSettings } from './presets';
@@ -22,6 +24,16 @@ import { getCachedMediaUrl, hydrateMediaImages, isMediaUri, localizeImportPayloa
 import { buildSubjectZipBundle } from './bundle';
 
 hljs.registerLanguage('rust', rust);
+const highlightCache = new Map<string, string>();
+function highlightCodeCached(code: string): string {
+  if (code.length >= 20000) return esc(code);
+  const cached = highlightCache.get(code);
+  if (cached !== undefined) return cached;
+  const highlighted = hljs.highlightAuto(code).value;
+  if (highlightCache.size >= 500) highlightCache.clear();
+  highlightCache.set(code, highlighted);
+  return highlighted;
+}
 const root = document.querySelector<HTMLDivElement>('#app')!;
 let data: AppData = emptyData();
 const mainViews = { dashboard: 'Dashboard', setup: 'Tạo đề', bank: 'Ngân hàng', library: 'Tài liệu', history: 'Lịch sử', feedback: 'Góp ý' } as const;
@@ -106,6 +118,26 @@ let editingQuestion: { subjectId: string; original: Question | null; id: string 
 let activeQuestionEditor: QuestionEditorController | null = null;
 let activeMindMap: MindMapController | null = null;
 let mindmapDocId: string | null = null;
+interface ActiveDocWorkspaceState {
+  docId: string;
+  format: 'md' | 'txt' | 'docx' | 'pdf';
+  text: string;
+  readHtml: string;
+  pdfUrl?: string;
+  controller: DocumentEditorController | null;
+}
+let activeDocWorkspace: ActiveDocWorkspaceState | null = null;
+
+function teardownDocWorkspace() {
+  if (!activeDocWorkspace) return;
+  activeDocWorkspace.controller?.destroy();
+  activeDocWorkspace.controller = null;
+  if (activeDocWorkspace.pdfUrl) {
+    URL.revokeObjectURL(activeDocWorkspace.pdfUrl);
+    activeDocWorkspace.pdfUrl = undefined;
+  }
+  activeDocWorkspace = null;
+}
 let staged: Question[] | null = null;
 type DuplicateChoice = 'import' | 'skip' | 'preserve';
 let duplicateReview: {
@@ -302,9 +334,15 @@ function render() {
   const start = focus?.selectionStart;
   const end = focus?.selectionEnd ?? null;
   const inExam = view === 'exam' || view === 'review';
-  root.innerHTML = `
+  const existingMain = root.querySelector<HTMLElement>('#main');
+  const existingHeader = root.querySelector<HTMLElement>('.app-header');
+  const sameExamShell = inExam && !!existingMain && !!existingHeader && existingMain.classList.contains('exam-main') && existingHeader.dataset.examView === view;
+  if (sameExamShell) {
+    existingMain.innerHTML = examView(view === 'review');
+  } else {
+    root.innerHTML = `
     <a class="skip-link" href="#main">Đến nội dung</a>
-    <header class="app-header"><div class="header-inner">
+    <header class="app-header"${inExam ? ` data-exam-view="${view}"` : ''}><div class="header-inner">
       <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Trang chủ">
         <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
         <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">
@@ -314,6 +352,7 @@ function render() {
     </div></header>
     <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'library' ? libraryView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : view === 'feedback' ? feedbackView() : examView(view === 'review')}</main>
     ${inExam ? '' : `<footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
+  }
   if (focusId) {
     const next = document.getElementById(focusId) as HTMLInputElement | null;
     next?.focus({ preventScroll: true });
@@ -774,7 +813,7 @@ function attachmentMarkup(q: Question, slot: Attachment, controls: boolean): str
   if (slot === 'code1' || slot === 'code2') {
     const code = questionCode(q)[slot];
     if (!code) return;
-    const text = code.length < 20000 ? hljs.highlightAuto(code).value : esc(code);
+    const text = highlightCodeCached(code);
     if (!controls) return `<span class="embedded-code"><code>${text}</code></span>`;
     return `<span class="code-block"><span class="code-header"><span>Code ${slot.slice(-1)}</span>${button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"')}</span><code class="code-source">${text}</code></span>`;
   }
@@ -790,7 +829,7 @@ function attachmentMarkup(q: Question, slot: Attachment, controls: boolean): str
 function questionProse(q: Question, text: string, controls = false): string {
   if (q.contentVersion === 2) {
     return renderRichHtml(text, {
-      highlightCode: code => code.length < 20000 ? hljs.highlightAuto(code).value : esc(code),
+      highlightCode: highlightCodeCached,
       controls,
       copyButtonHtml: button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"'),
     });
@@ -1231,12 +1270,156 @@ function editDocumentDialog(docId: string) {
   </div>`, button('close-dialog', 'Hủy') + button('save-doc-edit', 'Lưu thay đổi', 'primary'), true);
 }
 
-async function openLibraryDocument(docId: string, forceDownload = false) {
+function documentWorkspaceMarkup(ws: ActiveDocWorkspaceState, doc: LibraryDocument, initialMode: DocumentWorkspaceMode): string {
+  const editable = ws.format === 'md' || ws.format === 'txt';
+  const fmtLabel = ws.format.toUpperCase();
+
+  return `<div class="doc-ws-shell">
+    <div class="doc-ws-topbar">
+      <div class="doc-ws-meta-inline">
+        <span class="badge soft">${fmtLabel}</span>
+        <span class="doc-ws-filename" title="${esc(doc.fileName)}">${esc(doc.fileName)}</span>
+        <span class="meta">· ${formatFileSize(doc.size)}</span>
+        ${editable ? `<span id="doc-ws-status" class="doc-ws-status">Đã lưu</span>` : `<span class="doc-ws-status">Chỉ đọc</span>`}
+      </div>
+      <div class="doc-ws-controls">
+        ${ws.format !== 'pdf' ? `
+          <div class="doc-zoom-bar" role="group" aria-label="Thu phóng tài liệu">
+            <button type="button" class="doc-zoom-btn" data-action="doc-zoom-out" title="Thu nhỏ (Ctrl+-)">−</button>
+            <button type="button" class="doc-zoom-val" data-action="doc-zoom-reset" id="doc-ws-zoom" title="Đặt lại 100% (Ctrl+0)">100%</button>
+            <button type="button" class="doc-zoom-btn" data-action="doc-zoom-in" title="Phóng to (Ctrl++)">+</button>
+          </div>` : ''}
+        ${editable ? `
+          <div class="doc-mode-switch" role="group" aria-label="Chế độ xem và sửa">
+            <button type="button" data-action="doc-mode" data-mode="read" id="doc-mode-read" class="${initialMode === 'read' ? 'active' : ''}">Đọc</button>
+            <button type="button" data-action="doc-mode" data-mode="edit" id="doc-mode-edit" class="${initialMode === 'edit' ? 'active' : ''}">Chỉnh sửa</button>
+          </div>` : ''}
+        ${ws.format === 'docx' ? `<button type="button" class="doc-tool-btn primary" data-action="doc-clone-md" title="Giữ nguyên file Word gốc, tạo bản sao Markdown để chỉnh sửa">Tạo bản sao .md để sửa</button>` : ''}
+        ${ws.format === 'pdf' ? `<button type="button" class="doc-tool-btn primary" data-action="doc-new-note-md" title="Tạo file ghi chú Markdown mới cùng chủ đề">+ Ghi chú .md</button>` : ''}
+        <button type="button" class="doc-tool-btn" data-action="doc-open-external" title="Mở bằng ứng dụng mặc định trên máy hoặc tải về">Mở ngoài</button>
+        <button type="button" class="mm-icon-action" data-action="doc-fullscreen" id="doc-fullscreen-btn" title="Toàn màn hình" aria-label="Bật hoặc tắt toàn màn hình">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+        </button>
+      </div>
+    </div>
+    ${ws.format === 'pdf' && ws.pdfUrl
+      ? `<div class="doc-pdf-frame-wrap"><iframe class="doc-pdf-frame" src="${ws.pdfUrl}" title="${esc(doc.title)}"></iframe></div>`
+      : `<div id="doc-ws-host" class="doc-ws-host"></div>`}
+  </div>`;
+}
+
+function showDocumentWorkspaceDialog(ws: ActiveDocWorkspaceState, doc: LibraryDocument, initialMode: DocumentWorkspaceMode = 'read') {
+  const editable = ws.format === 'md' || ws.format === 'txt';
+  const footer = editable
+    ? `${button('open-mindmap', 'Sơ đồ cây', 'secondary', `data-id="${esc(doc.id)}"`)}${button('close-dialog', 'Đóng')}${button('doc-save', 'Lưu thay đổi', 'primary', 'id="doc-ws-save-btn" title="Lưu tài liệu (Ctrl+S)" disabled')}`
+    : `${button('open-mindmap', 'Sơ đồ cây', 'secondary', `data-id="${esc(doc.id)}"`)}${button('close-dialog', 'Đóng', 'primary')}`;
+  showDialog(esc(doc.title), documentWorkspaceMarkup(ws, doc, initialMode), footer, true);
+  document.querySelector('dialog.modal')?.classList.add('doc-dialog');
+  activeDocWorkspace = ws;
+  mountActiveDocWorkspace(initialMode);
+}
+
+function updateDocWorkspaceChrome() {
+  const ws = activeDocWorkspace;
+  if (!ws || !ws.controller) return;
+  const mode = ws.controller.getMode();
+  const dirty = ws.controller.isDirty();
+  const zoom = ws.controller.getZoom();
+  document.querySelector('#doc-mode-read')?.classList.toggle('active', mode === 'read');
+  document.querySelector('#doc-mode-edit')?.classList.toggle('active', mode === 'edit');
+  const zoomEl = document.querySelector('#doc-ws-zoom');
+  if (zoomEl) zoomEl.textContent = `${zoom}%`;
+  const statusEl = document.querySelector('#doc-ws-status');
+  if (statusEl) {
+    statusEl.textContent = dirty ? 'Chưa lưu •' : 'Đã lưu';
+    statusEl.classList.toggle('is-dirty', dirty);
+  }
+  const saveBtn = document.querySelector<HTMLButtonElement>('#doc-ws-save-btn');
+  if (saveBtn) saveBtn.disabled = !dirty;
+}
+
+function mountActiveDocWorkspace(initialMode: DocumentWorkspaceMode = 'read') {
+  const ws = activeDocWorkspace;
+  if (!ws || ws.format === 'pdf') return;
+  const host = document.querySelector<HTMLElement>('#doc-ws-host');
+  if (!host) return;
+  ws.controller?.destroy();
+  ws.controller = mountDocumentWorkspace({
+    container: host,
+    format: ws.format,
+    initialText: ws.text,
+    initialReadHtml: ws.readHtml,
+    customFonts: data.preferences?.customFonts,
+    initialMode,
+    onDirtyChange: () => updateDocWorkspaceChrome(),
+    onModeChange: () => updateDocWorkspaceChrome(),
+    onZoomChange: () => updateDocWorkspaceChrome(),
+    onSaveShortcut: () => { void saveActiveWorkspaceDocument(); },
+  });
+  updateDocWorkspaceChrome();
+}
+
+async function saveActiveWorkspaceDocument() {
+  const ws = activeDocWorkspace;
+  if (!ws || !ws.controller) return;
+  if (ws.format !== 'md' && ws.format !== 'txt') return;
+  const doc = libraryDocs.find(d => d.id === ws.docId);
+  if (!doc) throw new Error('Không tìm thấy tài liệu.');
+  const nextText = ws.controller.getSerializedText();
+  const bytes = new TextEncoder().encode(nextText);
+  await updateLibraryDocumentBytes(doc, bytes);
+  ws.text = nextText;
+  ws.controller.markSaved();
+  await refreshLibrary();
+  updateDocWorkspaceChrome();
+  notify(`Đã lưu “${doc.fileName}”.`);
+}
+
+async function openLibraryDocument(docId: string, forceDownload = false, initialMode: DocumentWorkspaceMode = 'read') {
   const doc = libraryDocs.find(d => d.id === docId);
   if (!doc) throw new Error('Không tìm thấy tài liệu.');
-  if (!forceDownload && await openDocumentNative(doc.id)) return;
+  const ext = doc.ext.toLowerCase();
+  const supportsWorkspace = !forceDownload && ['md', 'markdown', 'txt', 'docx', 'pdf'].includes(ext);
+
+  if (!supportsWorkspace && !forceDownload && await openDocumentNative(doc.id)) return;
   const blob = await getDocumentBlob(doc.assetId, doc.id, doc.mime);
   if (!blob) throw new Error('Không tìm thấy dữ liệu file gốc trong kho cục bộ.');
+
+  if (supportsWorkspace) {
+    let ws: ActiveDocWorkspaceState;
+    if (ext === 'md' || ext === 'markdown' || ext === 'txt') {
+      const text = await blob.text();
+      ws = {
+        docId: doc.id,
+        format: ext === 'txt' ? 'txt' : 'md',
+        text,
+        readHtml: '',
+        controller: null,
+      };
+    } else if (ext === 'docx') {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const { markdown, html } = await docxBytesToMarkdownAndHtml(bytes);
+      ws = {
+        docId: doc.id,
+        format: 'docx',
+        text: markdown,
+        readHtml: html,
+        controller: null,
+      };
+    } else {
+      const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([await blob.arrayBuffer()], { type: 'application/pdf' });
+      ws = {
+        docId: doc.id,
+        format: 'pdf',
+        text: '',
+        readHtml: '',
+        pdfUrl: URL.createObjectURL(pdfBlob),
+        controller: null,
+      };
+    }
+    showDocumentWorkspaceDialog(ws, doc, initialMode);
+    return;
+  }
 
   if (forceDownload || doc.kind === 'office' || doc.kind === 'other') {
     const url = URL.createObjectURL(blob);
@@ -1260,18 +1443,6 @@ async function openLibraryDocument(docId: string, forceDownload = false) {
     showDialog(esc(doc.title), `<figure class="lightbox"><img src="${url}" alt="${esc(doc.title)}"><figcaption>${esc(doc.fileName)}${doc.note ? ` — ${esc(doc.note)}` : ''}</figcaption></figure>`, button('download-doc', `${icon('download')} Tải xuống`, 'secondary', `data-id="${esc(doc.id)}"`) + button('close-dialog', 'Đóng', 'primary'), true);
     return;
   }
-
-  // PDF: open cleanly in a new tab
-  const url = URL.createObjectURL(blob);
-  const win = window.open(url, '_blank', 'noopener');
-  if (!win) {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = doc.fileName;
-    a.click();
-    notify('Trình duyệt chặn mở tab mới — đã tải PDF xuống.');
-  }
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function mindmapViewerDialog(docId: string) {
@@ -1458,6 +1629,7 @@ function closeDialog(restoreFocus = true) {
   activeQuestionEditor = null;
   activeMindMap?.destroy();
   activeMindMap = null;
+  teardownDocWorkspace();
   replacingBank = null;
   const dialog = document.querySelector('dialog');
   dialog?.close();
@@ -2178,7 +2350,7 @@ async function navigateQuestion(index: number) {
   if (view === 'review') reviewIndex = index;
   else await activeChange(a => { a.current = index; });
   render();
-  document.querySelector('.question-panel')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 async function handleAction(action: string, element: HTMLElement) {
@@ -2810,6 +2982,86 @@ async function handleAction(action: string, element: HTMLElement) {
       window.scrollTo({ top: 0 });
       break;
     case 'open-library': view = 'library'; libraryTrash = false; librarySelected.clear(); render(); break;
+    case 'doc-fullscreen': {
+      const dialog = document.querySelector<HTMLElement>('dialog.modal.doc-dialog');
+      const isFull = !!dialog?.classList.toggle('is-fullscreen');
+      const btn = document.querySelector<HTMLButtonElement>('#doc-fullscreen-btn');
+      if (btn) {
+        btn.title = isFull ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình';
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = isFull
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
+      }
+      break;
+    }
+    case 'doc-back': closeDialog(); break;
+    case 'doc-mode': {
+      const next = element.dataset.mode === 'edit' ? 'edit' : 'read';
+      activeDocWorkspace?.controller?.setMode(next);
+      break;
+    }
+    case 'doc-zoom-in': activeDocWorkspace?.controller?.setZoom((activeDocWorkspace.controller.getZoom()) + 10); break;
+    case 'doc-zoom-out': activeDocWorkspace?.controller?.setZoom((activeDocWorkspace.controller.getZoom()) - 10); break;
+    case 'doc-zoom-reset': activeDocWorkspace?.controller?.setZoom(100); break;
+    case 'doc-toggle-toc': {
+      const panel = document.querySelector<HTMLElement>('#doc-toc-panel');
+      const body = document.querySelector<HTMLElement>('#doc-ws-body');
+      if (panel && body) {
+        panel.hidden = !panel.hidden;
+        body.classList.toggle('has-toc', !panel.hidden);
+      }
+      break;
+    }
+    case 'doc-save': await saveActiveWorkspaceDocument(); break;
+    case 'doc-open-external': {
+      const docId = activeDocWorkspace?.docId;
+      if (!docId) break;
+      if (await openDocumentNative(docId)) break;
+      await openLibraryDocument(docId, true);
+      break;
+    }
+    case 'doc-clone-md': {
+      const ws = activeDocWorkspace;
+      const doc = ws ? libraryDocs.find(d => d.id === ws.docId) : undefined;
+      if (!ws || !doc) break;
+      const baseName = doc.fileName.replace(/\.docx$/i, '');
+      const mdFileName = `${baseName}-editable.md`;
+      const mdBlob = new Blob([ws.text], { type: 'text/markdown' });
+      const res = await addLibraryFile({
+        subjectId: doc.subjectId,
+        file: mdBlob,
+        fileName: mdFileName,
+        title: `${doc.title} (Bản chỉnh sửa)`,
+        topics: doc.topics,
+        note: `Tạo từ bản gốc ${doc.fileName}`,
+        mindmap: doc.mindmap,
+      });
+      await refreshLibrary();
+      await openLibraryDocument(res.doc.id, false, 'edit');
+      notify(`Đã tạo bản sao “${mdFileName}” để chỉnh sửa trực tiếp.`);
+      break;
+    }
+    case 'doc-new-note-md': {
+      const ws = activeDocWorkspace;
+      const doc = ws ? libraryDocs.find(d => d.id === ws.docId) : undefined;
+      if (!ws || !doc) break;
+      const baseName = doc.fileName.replace(/\.pdf$/i, '');
+      const noteFileName = `${baseName}-ghi-chu.md`;
+      const template = `# Ghi chú: ${doc.title}\n\n> Nguồn PDF: ${doc.fileName}\n\n## Tóm tắt nội dung chính\n\n- \n`;
+      const res = await addLibraryFile({
+        subjectId: doc.subjectId,
+        file: new Blob([template], { type: 'text/markdown' }),
+        fileName: noteFileName,
+        title: `Ghi chú — ${doc.title}`,
+        topics: doc.topics,
+        note: `Ghi chú cho ${doc.fileName}`,
+      });
+      await refreshLibrary();
+      await openLibraryDocument(res.doc.id, false, 'edit');
+      notify(`Đã tạo file ghi chú “${noteFileName}”.`);
+      break;
+    }
     case 'go-bank-import': closeDialog(); view = 'bank'; render(); importDialog(); break;
     case 'library-view-mode': libraryTrash = element.dataset.mode === 'trash'; librarySelected.clear(); render(); break;
     case 'add-document': addDocumentDialog(); break;

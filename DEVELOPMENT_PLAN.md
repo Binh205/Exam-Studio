@@ -28,6 +28,7 @@ Danh sách việc còn mở. Kết quả đã hoàn thành được ghi trong [C
 - [ ] Hoàn thiện đổi thư mục lưu, xử lý file mất, thùng rác và sao lưu/khôi phục có file. Nghiệm thu đổi tên, gộp, xóa môn/chủ đề với dữ liệu đã có.
 - [ ] Thêm **Chuẩn bị cho AI** trong Thư viện để chọn file, điền môn/chủ đề vào prompt, sao chép prompt và mở vị trí tài liệu. Người dùng gửi qua AI chat đang dùng rồi nạp JSON bằng luồng hiện tại.
 - [ ] Đánh giá trình xem PDF, OCR và tìm kiếm toàn văn sau khi thư viện hoạt động ổn định.
+- [ ] **Đa nhiệm nhiều cửa sổ nổi (Floating Draggable & Resizable Dialogs)**: Cho phép mở **cùng lúc nhiều hộp thoại** (ví dụ: vừa mở **Sơ đồ cây (Mind Map)** vừa mở **Tài liệu học tập**), hỗ trợ **kéo thả di chuyển** (drag) và **kéo chỉnh kích thước tự do** (resize) theo bố cục người dùng tự sắp xếp (không ép chia khung cố định kiểu Snap Layout / `Win + Z`), cho phép vừa đối chiếu Mind Map vừa đọc/chỉnh sửa trực tiếp cả tài liệu lẫn sơ đồ cây khi ôn tập.
 
 Chi tiết trong [thiết kế Thư viện và AI chat](docs/DOCUMENT_LIBRARY_AND_AI_PLAN.md).
 

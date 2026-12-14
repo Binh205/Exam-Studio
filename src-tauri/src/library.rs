@@ -367,6 +367,34 @@ impl Database {
         Ok(())
     }
 
+    pub fn update_document_bytes(&mut self, data_dir: &Path, id: &str, bytes: &[u8]) -> Result<DocumentRecord> {
+        let rel_path: String = self
+            .conn()
+            .query_row("SELECT rel_path FROM documents WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Không tìm thấy tài liệu."))?;
+        let full_path = data_dir.join(&rel_path);
+        if let Some(parent) = full_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&full_path, bytes)?;
+        let sha256 = sha256_hex(bytes);
+        let size = bytes.len() as u64;
+        let now = now_ms();
+        self.conn().execute(
+            "UPDATE documents SET size = ?1, sha256 = ?2, updated_at = ?3 WHERE id = ?4",
+            params![size as i64, sha256, now, id],
+        )?;
+        let updated = self.conn().query_row(
+            "SELECT id, asset_id, subject_id, title, file_name, ext, mime, kind, size, sha256,
+                    topics_json, note, storage_mode, created_at, updated_at, trashed_at, original_subject_name, mindmap_json
+             FROM documents WHERE id = ?1",
+            [id],
+            row_to_document,
+        )?;
+        Ok(updated)
+    }
+
     pub fn trash_documents(&mut self, ids: &[String], subject_name: Option<&str>) -> Result<()> {
         let now = now_ms();
         for id in ids {

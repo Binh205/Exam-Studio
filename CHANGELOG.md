@@ -1,5 +1,16 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 15/12/2026 — Exam Studio 0.5.6: Không gian xem & sửa Tài liệu (Document Dialog), Tiptap Table & Sửa giật câu `[code]`
+
+- **Không gian xem & chỉnh sửa Tài liệu ngay trong app (Document Dialog)**:
+  - Mở trực tiếp `.md`, `.txt`, `.docx`, `.pdf` ngay trong hộp thoại tương tự **Sơ đồ cây (Mind Map)** thay vì tự động đẩy ra VS Code/ứng dụng ngoài (vẫn giữ nút *Mở ngoài* khi cần), kèm nút **Phóng to / Thu nhỏ toàn màn hình** tự đổi icon mượt mà cho cả Tài liệu và Mind Map.
+  - **Chỉnh sửa 1 trang trực quan với Tiptap (`.md`, `.txt`)**: Tái sử dụng trọn bộ thanh công cụ `.rt-sidebar` (H1–H3/P, Phông chữ, Cỡ chữ, Đậm/Nghiêng/Gạch chân/Gạch ngang, Chỉ số, Màu chữ/Tô nền + 5 màu gần nhất, Danh sách, Trích dẫn, Khối code, Ảnh, Công thức Toán) và tích hợp **`@tiptap/extension-table`** để hiển thị & sửa trực tiếp bảng Markdown từng ô, lưu trực tiếp xuống ổ đĩa + SQLite (`library_update_document_bytes`) và IndexedDB (`Ctrl+S`).
+  - **Hỗ trợ `.docx` & `.pdf` an toàn**: `.docx` mở chế độ Chỉ đọc kèm Zoom & nút **Tạo bản sao `.md` để sửa** (bảo toàn 100% file Word gốc); `.pdf` nhúng trình xem PDF gốc kèm nút **`+ Ghi chú .md`**.
+  - **Mục lục (TOC) & Chỉnh sửa trượt mượt `500ms`**: Mục lục tự xuống dòng không cắt chữ, có thanh kéo chỉnh độ rộng (`col-resize`) độc lập với thanh công cụ bên phải cố định `252px`, thu gọn thành nút tròn kiểu Google Docs, và hiệu ứng trượt mở/thu `500ms` đồng bộ cho cả Mục lục lẫn thanh công cụ Chỉnh sửa.
+  - **Phóng to / Thu nhỏ (Zoom 70%–200%)**: Hỗ trợ nút `− / 100% / +`, phím tắt `Ctrl + +/-/0` và `Ctrl + Cuộn chuột`.
+- **Khắc phục triệt để giật/chớp khi chuyển sang câu có `[code]` trong phòng làm bài**:
+  - Thêm `scrollbar-gutter: stable` chống nhảy ngang, gỡ animation chớp `.question-panel`, giữ nguyên `<header>` khi chuyển câu, thay `scrollIntoView` đột ngột bằng reset cuộn gọn khi cần, và thêm cache `highlightCodeCached()` cho `highlight.js`.
+
 ## 14/12/2026 — Exam Studio 0.5.5: Nạp gói `.ZIP` Tài liệu tự động ghép Sơ đồ cây (Mind Map)
 
 - **Nạp gói `.ZIP` cho Thư viện Tài liệu**: Hỗ trợ kéo thả hoặc chọn 1 file `.zip` (hoặc nhiều file `.md` + `.json` cùng lúc) để tự động giải nén, lọc file hệ thống (`__MACOSX/`, `.DS_Store`), lấy tiêu đề từ `# Heading` và ghép cặp từng tài liệu (`.md`, `.pdf`, `.txt`…) với file `.json` sơ đồ cây chuẩn `MindMapNode` tương ứng.

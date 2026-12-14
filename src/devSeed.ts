@@ -2,6 +2,7 @@ import { normalizeQuestions } from './engine';
 import { addLibraryFile, listLibraryDocuments, saveLibraryDocument } from './library';
 import type { MindMapNode } from './mindmap';
 import type { AppData, Attempt, Subject } from './types';
+import { createZip } from './zip';
 
 export const DEV_SEED_SUBJECT_ID = 'dev-seed-rich-editor';
 export const DEV_SEED_BULK_MARKER = 'dev-seed-extra-10';
@@ -459,18 +460,42 @@ export async function seedDevLibraryDocuments(): Promise<void> {
       mindmap: SAMPLE_DEEP_10_MINDMAP,
     });
   }
-  if (existing.some(d => d.id.startsWith('dev-doc-'))) return;
+  const existingIds = new Set(existing.map(d => d.id));
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
 
-  const samples: Array<{ id: string; subjectId: string; title: string; fileName: string; mime: string; content: string; topics: string[]; note: string; createdAt: number; mindmap?: MindMapNode }> = [
+  const samples: Array<{ id: string; subjectId: string; title: string; fileName: string; mime: string; content: BlobPart; topics: string[]; note: string; createdAt: number; mindmap?: MindMapNode }> = [
     {
       id: 'dev-doc-1',
       subjectId: DEV_SEED_SUBJECT_ID,
       title: 'Tóm tắt Con trỏ & Bộ nhớ C++',
       fileName: 'tom-tat-con-tro-cpp.md',
       mime: 'text/markdown',
-      content: `# Tóm tắt Con trỏ & Bộ nhớ C++\n\n## 1. Con trỏ cơ bản\n- \`int *p = &a;\` lưu địa chỉ của biến \`a\`.\n- \`*p += 5;\` thay đổi trực tiếp giá trị của \`a\`.\n\n## 2. Lưu ý cấp phát động\n- Dùng \`new\` đi cặp với \`delete\`.\n- Dùng \`new[]\` đi cặp với \`delete[]\`.\n`,
+      content: `# Tóm tắt Con trỏ & Bộ nhớ C++
+
+> Tài liệu mẫu để test **Document Workspace**: thử chuyển **Đọc ↔ Chỉnh sửa**, bấm **Zoom (+/-)**, mở **Mục lục** bên trái và nhấn **Ctrl+S** để lưu.
+
+## 1. Con trỏ cơ bản
+- \`int *p = &a;\` lưu địa chỉ của biến \`a\`.
+- \`*p += 5;\` thay đổi trực tiếp giá trị của \`a\`.
+
+\`\`\`cpp
+int a = 10;
+int *p = &a;
+*p += 5; // a = 15
+\`\`\`
+
+## 2. So sánh Stack và Heap
+
+| Tiêu chí | Stack | Heap |
+| --- | --- | --- |
+| Tốc độ cấp phát | Rất nhanh | Chậm hơn |
+| Quản lý bộ nhớ | Tự động theo scope | Thủ công (\`new\` / \`delete\`) |
+
+## 3. Lưu ý cấp phát động
+- Dùng \`new\` đi cặp với \`delete\`.
+- Dùng \`new[]\` đi cặp với \`delete[]\`.
+`,
       topics: ['Khối code & Con trỏ'],
       note: 'Tài liệu ôn chương 3, dùng tốt để sinh câu hỏi trắc nghiệm code.',
       createdAt: now - day,
@@ -510,9 +535,51 @@ export async function seedDevLibraryDocuments(): Promise<void> {
       createdAt: now - day,
       mindmap: SAMPLE_SQL_MINDMAP,
     },
+    {
+      id: 'dev-doc-5',
+      subjectId: DEV_SEED_SUBJECT_ID,
+      title: 'Đề cương mẫu định dạng Word (.docx)',
+      fileName: 'de-cuong-mau-word.docx',
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      content: new Uint8Array(createZip([
+        {
+          name: 'word/document.xml',
+          data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Đề cương ôn tập Word (.docx)</w:t></w:r></w:p>
+    <w:p><w:r><w:t>File </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>.docx</w:t></w:r><w:r><w:t> này mở ở chế độ </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Chỉ đọc (Read-only)</w:t></w:r><w:r><w:t> để bảo toàn 100% định dạng gốc.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1. Các thao tác hỗ trợ</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Phóng to / Thu nhỏ trực tiếp trong Workspace</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Bấm "Tạo bản sao .md để sửa" để biên tập bằng Tiptap</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>Định dạng</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Chế độ</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>.md / .txt</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Đọc + Chỉnh sửa + Lưu trực tiếp</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>.docx</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Read-only + Tạo bản sao .md</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`,
+        },
+      ])),
+      topics: ['Định dạng chữ & Màu sắc'],
+      note: 'File Word mẫu để test chế độ Read-only + Tạo bản sao .md.',
+      createdAt: now - Math.floor(day / 2),
+    },
+    {
+      id: 'dev-doc-6',
+      subjectId: DEV_SEED_SUBJECT_ID,
+      title: 'Ghi chú nhanh trước giờ thi (.txt)',
+      fileName: 'ghi-chu-nhanh.txt',
+      mime: 'text/plain',
+      content: `GHI CHU NHANH\n- Kiem tra con tro null truoc khi dereference.\n- Luon giai phong bo nho dong sau khi dung.\n- Thu bam nut Chinh sua de sua truc tiep file .txt nay va nhan Ctrl+S.\n`,
+      topics: ['Khối code & Con trỏ'],
+      note: 'File .txt mẫu để test chỉnh sửa & lưu trực tiếp.',
+      createdAt: now - Math.floor(day / 3),
+    },
   ];
 
   for (const s of samples) {
+    if (existingIds.has(s.id)) continue;
     await addLibraryFile({
       id: s.id,
       subjectId: s.subjectId,

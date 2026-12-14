@@ -637,7 +637,15 @@ export function mountMindMapViewer(params: {
       fitView();
     } else if (action === 'fullscreen') {
       const dialog = container.closest('dialog.modal');
-      dialog?.classList.toggle('is-fullscreen');
+      const isFull = !!dialog?.classList.toggle('is-fullscreen');
+      const btn = container.querySelector<HTMLButtonElement>('#mm-fullscreen-btn');
+      if (btn) {
+        btn.title = isFull ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình';
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = isFull
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
+      }
       setTimeout(fitView, 60);
     } else if (action === 'zoom-in') {
       zoom = Math.min(1.6, +(zoom + 0.15).toFixed(2));
