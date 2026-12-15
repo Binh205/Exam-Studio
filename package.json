@@ -16,35 +16,11 @@
     "test": "node --experimental-transform-types --test tests/*.test.ts",
     "test:local": "node --experimental-transform-types --test tests/engine.test.ts tests/sqlite.test.ts tests/editor-fonts.test.ts",
     "desktop": "cargo tauri dev",
-    "desktop:electron": "npm run build && electron .",
     "package:win": "cargo tauri build --bundles nsis",
     "release": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1",
     "package:mac": "node scripts/package-desktop.mjs macos",
     "package:linux": "node scripts/package-desktop.mjs linux",
     "tauri": "tauri"
-  },
-  "build": {
-    "appId": "com.examstudio.app",
-    "productName": "Exam Studio",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**/*",
-      "desktop/**/*",
-      "!node_modules/**/*"
-    ],
-    "npmRebuild": false,
-    "win": {
-      "icon": "images/logo-desktop.png",
-      "signExecutable": false,
-      "artifactName": "Exam-Studio-${version}-Windows-${arch}.${ext}"
-    },
-    "mac": {
-      "icon": "images/logo-desktop.png",
-      "category": "public.app-category.education",
-      "artifactName": "Exam-Studio-${version}-macOS-${arch}.${ext}"
-    }
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
@@ -70,8 +46,6 @@
     "@tauri-apps/cli": "2.13.0",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.0.0",
-    "electron": "45.6.0",
-    "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^31.0.1",
