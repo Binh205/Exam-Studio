@@ -1,0 +1,84 @@
+name: CI & Branch Policy
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: Branch Policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce feature/* -> dev -> main flow
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "Checking PR branch policy: ${HEAD_REF} -> ${BASE_REF}"
+          if [ "$BASE_REF" = "main" ]; then
+            if [ "$HEAD_REF" != "dev" ]; then
+              echo "::error::PR vào nhánh 'main' BẮT BUỘC phải xuất phát từ nhánh 'dev' (nhánh hiện tại: '$HEAD_REF'). Hãy merge '$HEAD_REF' vào 'dev' trước, sau đó tạo PR từ 'dev' -> 'main'."
+              exit 1
+            fi
+            echo "OK: Promotion PR dev -> main allowed."
+          elif [ "$BASE_REF" = "dev" ]; then
+            if ! echo "$HEAD_REF" | grep -Eiq '^(feature|fix|bugfix|hotfix|chore|docs|refactor|test)/[a-z0-9._-]+$'; then
+              echo "::error::Nhánh PR vào 'dev' phải đặt tên theo chuẩn: feature/*, fix/*, bugfix/*, hotfix/*, chore/*, docs/*, refactor/* hoặc test/* (nhánh hiện tại: '$HEAD_REF')."
+              exit 1
+            fi
+            echo "OK: Work branch '$HEAD_REF' -> dev allowed."
+          fi
+
+  web-ci:
+    name: Build & Unit Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: TypeScript check & Vite build
+        run: npm run build
+      - name: Run unit tests
+        run: node --experimental-transform-types --test tests/document-workspace.test.ts tests/library-zip.test.ts tests/bundle.test.ts tests/editor-fonts.test.ts tests/engine.test.ts tests/sqlite.test.ts
+
+  rust-ci:
+    name: Rust Check & Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Tauri build dependencies
+        run: sudo bash scripts/setup-ubuntu.sh
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
