@@ -17,7 +17,7 @@ import { mountDocumentWorkspace, type DocumentEditorController, type DocumentWor
 import { buildMindMapAiPrompt, countMindMapNodes, markdownToMindMap, mountMindMapViewer, parseMindMapJson, type MindMapController } from './mindmap';
 import { nameKey, topicsOf, renameSubject, renameTopic, subjectById } from './catalog';
 import { validExamSettings } from './presets';
-import { findImportDuplicates, type DuplicateMatch } from './duplicates';
+import { findBankDuplicates, findDuplicatesForQuestion, findImportDuplicates, type BankDuplicatePair, type DuplicateMatch } from './duplicates';
 import { average, dashboardResults, dateRange, inRange, previousRange, topicResults, type DateRange, type Result, type ResultMode } from './dashboard';
 import { readZip } from './zip';
 import { getCachedMediaUrl, hydrateMediaImages, isMediaUri, localizeImportPayloadImages, resolveMediaDisplayUrl } from './media';
@@ -127,6 +127,13 @@ interface ActiveDocWorkspaceState {
   controller: DocumentEditorController | null;
 }
 let activeDocWorkspace: ActiveDocWorkspaceState | null = null;
+interface DupCompareState {
+  subjectId: string;
+  pairs: BankDuplicatePair[];
+  index: number;
+  confirmSide: 'left' | 'right' | null;
+}
+let dupCompare: DupCompareState | null = null;
 
 function teardownDocWorkspace() {
   if (!activeDocWorkspace) return;
@@ -751,7 +758,8 @@ function bankView(): string {
       ${button('bank-next', 'Sau ›', 'secondary bank-page-btn', bankPage >= pages - 1 ? 'disabled' : '')}
     </nav>
   </div>`;
-  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất ZIP`) + button('import', `${icon('upload')} Nạp đề`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
+  const dupCount = findBankDuplicates(subject.questions).length;
+  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', (dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng')) + button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất ZIP`) + button('import', `${icon('upload')} Nạp đề`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
     <section class="panel bank-toolbar bank-toolbar-single">
       ${bankSubjectPicker()}
       <label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label>
@@ -1584,6 +1592,92 @@ function openActiveAttempt() {
   window.scrollTo({ top: 0 });
 }
 
+function renderDupCompareColumn(label: string, q: Question, bankIndex: number, isTargetDelete: boolean): string {
+  const rendered = displayQuestion(q);
+  const verLabel = q.contentVersion === 2 ? 'Rich HTML (v2)' : q.contentVersion === 1 ? 'Cũ (v1)' : 'Văn bản';
+  const posLabel = bankIndex >= 0 ? `Câu #${bankIndex + 1}` : 'Trong bài làm';
+  return `<section class="dup-col ${isTargetDelete ? 'is-deleting' : ''}">
+    <header class="dup-col-head">
+      <div><strong>${label}</strong> <span class="meta">· ${posLabel} · ID: <code>${esc(q.id)}</code></span></div>
+      <div class="dup-col-badges">
+        <span class="badge soft">${verLabel}</span>
+        ${questionTags(q)}
+      </div>
+    </header>
+    <div class="dup-col-body">
+      ${questionBody({ ...rendered, dynamic: undefined }, false)}
+      <div class="dup-options">
+        ${rendered.options.map((opt, idx) => `<div class="dup-opt ${idx === rendered.answer ? 'is-correct' : ''}"><strong>${String.fromCharCode(65 + idx)}.</strong> <span class="prose">${questionProse(rendered, opt)}</span>${idx === rendered.answer ? ' <span class="dup-opt-tick">✓ Đúng</span>' : ''}</div>`).join('')}
+      </div>
+      ${rendered.explanation.trim() ? `<div class="dup-exp"><strong>Giải thích:</strong><div class="prose">${questionProse(rendered, rendered.explanation)}</div></div>` : ''}
+    </div>
+  </section>`;
+}
+
+function showDupCompareDialog() {
+  if (!dupCompare || !dupCompare.pairs.length) {
+    closeDialog();
+    notify('Không còn cặp câu hỏi trùng lặp nào.');
+    return;
+  }
+  const subject = data.subjects.find(s => s.id === dupCompare!.subjectId);
+  if (!subject) { closeDialog(); return; }
+  dupCompare.index = Math.max(0, Math.min(dupCompare.index, dupCompare.pairs.length - 1));
+  const pair = dupCompare.pairs[dupCompare.index];
+  const leftIdx = subject.questions.findIndex(q => q.id === pair.left.id);
+  const rightIdx = subject.questions.findIndex(q => q.id === pair.right.id);
+  const matchBadge = pair.kind === 'exact'
+    ? '<span class="badge soft dup-badge-exact">Trùng hoàn toàn (100%)</span>'
+    : `<span class="badge soft dup-badge-sim">Tương đồng ${Math.round(pair.score * 100)}%</span>`;
+
+  const body = `<div class="dup-ws-shell">
+    <div class="doc-ws-topbar">
+      <div class="doc-ws-meta-inline">
+        <strong>Cặp ${dupCompare.index + 1} / ${dupCompare.pairs.length}</strong>
+        ${matchBadge}
+        <span class="meta">· Môn: ${esc(subject.name)}</span>
+      </div>
+      <div class="doc-ws-controls">
+        ${dupCompare.pairs.length > 1 ? `
+          <button type="button" class="doc-tool-btn" data-action="dup-prev" ${dupCompare.index === 0 ? 'disabled' : ''}>‹ Cặp trước</button>
+          <button type="button" class="doc-tool-btn" data-action="dup-next" ${dupCompare.index >= dupCompare.pairs.length - 1 ? 'disabled' : ''}>Cặp sau ›</button>` : ''}
+        <button type="button" class="mm-icon-action" data-action="dup-fullscreen" id="dup-fullscreen-btn" title="Toàn màn hình" aria-label="Bật hoặc tắt toàn màn hình">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="dup-compare-grid">
+      ${renderDupCompareColumn('Câu Trái (A)', pair.left, leftIdx, dupCompare.confirmSide === 'left')}
+      ${renderDupCompareColumn('Câu Phải (B)', pair.right, rightIdx, dupCompare.confirmSide === 'right')}
+    </div>
+    <div id="modal-error" role="alert"></div>
+  </div>`;
+
+  const targetQ = dupCompare.confirmSide === 'left' ? pair.left : dupCompare.confirmSide === 'right' ? pair.right : null;
+  const targetIdx = dupCompare.confirmSide === 'left' ? leftIdx : rightIdx;
+  const footer = dupCompare.confirmSide && targetQ
+    ? `<div class="dup-confirm-bar">
+        <span class="dup-confirm-text">Xác nhận xóa vĩnh viễn <strong>${dupCompare.confirmSide === 'left' ? 'Câu Trái (A)' : 'Câu Phải (B)'}</strong> (${targetIdx >= 0 ? `Câu #${targetIdx + 1} · ` : ''}ID: <code>${esc(targetQ.id)}</code>) khỏi ngân hàng?</span>
+        <div class="dup-confirm-actions">
+          ${button('dup-cancel-delete', 'Hủy')}
+          ${button('dup-confirm-delete', 'Xác nhận xóa câu trùng', 'danger-solid')}
+        </div>
+      </div>`
+    : `<div class="dup-footer-actions">
+        ${button('dup-skip', 'Không trùng (Bỏ qua)', 'secondary')}
+        <div class="dup-footer-right">
+          ${leftIdx >= 0 ? button('dup-ask-delete', 'Giữ Phải · Xóa câu Trái', 'secondary', 'data-side="left"') : ''}
+          ${rightIdx >= 0 ? button('dup-ask-delete', 'Giữ Trái · Xóa câu Phải', 'primary', 'data-side="right"') : ''}
+        </div>
+      </div>`;
+
+  const wasFull = !!document.querySelector('dialog.modal.dup-compare-dialog.is-fullscreen');
+  showDialog('So sánh & Xử lý câu hỏi trùng lặp', body, footer, true);
+  const dialog = document.querySelector('dialog.modal');
+  dialog?.classList.add('doc-dialog', 'dup-compare-dialog');
+  if (wasFull) dialog?.classList.add('is-fullscreen');
+}
+
 function examView(review: boolean): string {
   const a = review ? data.history.find(a => a.id === reviewId) : data.active;
   if (!a) return emptyState('Không có bài đang mở', 'Chọn một đề hoặc mở lại bài từ lịch sử.', button('go-setup', 'Về tạo đề'));
@@ -1596,7 +1690,7 @@ function examView(review: boolean): string {
   const visible = a.questions.map((_, i) => i).filter(i => questionFilter === 'all' || (questionFilter === 'blank' && a.answers[i] === null) || (questionFilter === 'flagged' && a.flags[i]) || (questionFilter === 'wrong' && a.answers[i] !== null && a.answers[i] !== a.questions[i].answer));
   return `<div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<span class="meta">${date(a.submittedAt!)}</span>` : `<div class="timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>`}</div>
     ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div>${s.wrong || s.blank ? button('retry-attempt', s.wrong ? 'Luyện lại câu sai' : 'Luyện lại câu bỏ trống', 'secondary', `data-id="${esc(a.id)}"`) : ''}</section>` : ''}
-    <div class="exam-layout"><section class="panel question-panel"><div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
+    <div class="exam-layout"><section class="panel question-panel"><div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${button('check-question-duplicate', 'Trùng lặp', 'flag-button', 'title="Kiểm tra & so sánh câu trùng lặp trong ngân hàng"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
     ${questionBody({ ...q, dynamic: undefined })}
     <div class="answer-list" role="group" aria-label="Các đáp án">${q.options.map((option, i) => {
       const chosen = a.answers[index] === i;
@@ -2893,6 +2987,90 @@ async function handleAction(action: string, element: HTMLElement) {
       render(); break;
     }
     case 'flag': { const current = data.active?.current; if (current !== undefined) await activeChange(a => { a.flags[current] = !a.flags[current]; }); render(); break; }
+    case 'open-dup-compare': {
+      const subject = currentSubject();
+      if (!subject) throw new Error('Chưa chọn môn học.');
+      const pairs = findBankDuplicates(subject.questions);
+      if (!pairs.length) { notify('Ngân hàng môn này không có câu hỏi trùng lặp nào!'); break; }
+      dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
+      showDupCompareDialog();
+      break;
+    }
+    case 'check-question-duplicate': {
+      const attempt = view === 'review' ? data.history.find(a => a.id === reviewId) : data.active;
+      if (!attempt) break;
+      const idx = view === 'review' ? reviewIndex : attempt.current;
+      const currentQ = attempt.questions[idx];
+      const subject = data.subjects.find(s => s.id === attempt.subjectId);
+      if (!currentQ || !subject) throw new Error('Không tìm thấy môn học gốc trong ngân hàng.');
+      const bankSelf = subject.questions.find(q => q.id === currentQ.id) ?? currentQ;
+      const pairs = findDuplicatesForQuestion(bankSelf, subject.questions);
+      if (!pairs.length) {
+        notify('Không tìm thấy câu trùng lặp nào khác với câu này trong ngân hàng.');
+        break;
+      }
+      dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
+      showDupCompareDialog();
+      break;
+    }
+    case 'dup-prev': if (dupCompare && dupCompare.index > 0) { dupCompare.index--; dupCompare.confirmSide = null; showDupCompareDialog(); } break;
+    case 'dup-next': if (dupCompare && dupCompare.index < dupCompare.pairs.length - 1) { dupCompare.index++; dupCompare.confirmSide = null; showDupCompareDialog(); } break;
+    case 'dup-skip': {
+      if (!dupCompare) break;
+      dupCompare.pairs.splice(dupCompare.index, 1);
+      dupCompare.confirmSide = null;
+      showDupCompareDialog();
+      break;
+    }
+    case 'dup-ask-delete': {
+      if (!dupCompare) break;
+      dupCompare.confirmSide = element.dataset.side === 'left' ? 'left' : 'right';
+      showDupCompareDialog();
+      break;
+    }
+    case 'dup-cancel-delete': {
+      if (!dupCompare) break;
+      dupCompare.confirmSide = null;
+      showDupCompareDialog();
+      break;
+    }
+    case 'dup-confirm-delete': {
+      if (!dupCompare || !dupCompare.confirmSide) break;
+      const pair = dupCompare.pairs[dupCompare.index];
+      const deleteId = dupCompare.confirmSide === 'left' ? pair.left.id : pair.right.id;
+      const targetSubjectId = dupCompare.subjectId;
+      await commit(draft => {
+        const sub = draft.subjects.find(s => s.id === targetSubjectId);
+        if (!sub) return;
+        sub.questions = sub.questions.filter(q => q.id !== deleteId);
+        sub.updatedAt = Date.now();
+      });
+      dupCompare.pairs = dupCompare.pairs.filter(p => p.left.id !== deleteId && p.right.id !== deleteId);
+      dupCompare.confirmSide = null;
+      render();
+      if (dupCompare.pairs.length) {
+        showDupCompareDialog();
+        notify('Đã xóa câu trùng khỏi ngân hàng.');
+      } else {
+        dupCompare = null;
+        closeDialog();
+        notify('Đã xóa câu trùng — không còn cặp trùng lặp nào.');
+      }
+      break;
+    }
+    case 'dup-fullscreen': {
+      const dialog = document.querySelector<HTMLElement>('dialog.modal.dup-compare-dialog');
+      const isFull = !!dialog?.classList.toggle('is-fullscreen');
+      const btn = document.querySelector<HTMLButtonElement>('#dup-fullscreen-btn');
+      if (btn) {
+        btn.title = isFull ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình';
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = isFull
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
+      }
+      break;
+    }
     case 'jump': await navigateQuestion(Number(element.dataset.index)); break;
     case 'previous': case 'next': await navigateQuestion((view === 'review' ? reviewIndex : data.active?.current ?? 0) + (action === 'next' ? 1 : -1)); break;
     case 'palette-filter': questionFilter = element.dataset.value!; render(); break;
