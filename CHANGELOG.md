@@ -1,5 +1,13 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 16/12/2026 — Exam Studio 0.5.8: Mã đề luyện riêng (nhiều `.zip`), So sánh trùng lặp 2 cột, Trình xem ảnh Zoom/Pan, Dữ liệu mẫu & Logo mới
+
+- **Mã đề luyện riêng (Exam Sets)**: Cho phép nạp cùng lúc một hoặc nhiều file `.json` / `.zip` (tự giải nén ảnh minh họa `images/` vào kho offline) thành các **Mã đề độc lập** ngay tại màn hình **Tạo đề → Mã đề** mà không tự trộn vào Ngân hàng câu hỏi chính; hỗ trợ luyện tập/thi thử trực tiếp và tùy chọn **+ Vào Ngân hàng** (tự lọc trùng `v1`/`v2`) bất cứ lúc nào.
+- **So sánh & xử lý câu hỏi trùng lặp 2 cột (Compare Workspace Dialog)**: Chuẩn hóa phát hiện trùng giữa bản cũ `v1` (`[code1]`) và Rich HTML `v2` (`<pre><code>`), hiển thị song song Câu Trái vs Câu Phải kèm nút Toàn màn hình và xác nhận 2 bước trước khi xóa; mở trực tiếp từ **Ngân hàng (`Rà trùng`)** hoặc ngay trong **Phòng Luyện tập (`Trùng lặp`)**, đồng thời chặn sinh 2 câu trùng vào cùng 1 đề.
+- **Trình xem ảnh tương tác (Image Viewer)**: Nâng cấp hộp thoại xem ảnh cho cả Ảnh câu hỏi và Thư viện tài liệu với phóng to/thu nhỏ `50%–400%` (nút `+/-`, cuộn chuột, nhấp đúp `200%`), kéo thả di chuyển (pan), xoay 90° và Toàn màn hình.
+- **Bộ dữ liệu mẫu khởi động lần đầu (`starterSeed`)**: Tự nạp 1 lần duy nhất cho người dùng mới tải app (gồm 1 môn mẫu 6 câu đủ dạng chữ/code/toán/ảnh/câu động, 1 Mã đề mẫu, 2 tài liệu mẫu `.md`/`.txt` kèm Sơ đồ cây Mind Map).
+- **Cập nhật Logo & Tinh chỉnh hiển thị**: Đồng bộ bộ logo Sáng/Tối mới nhất vào `public/`, `dist/` và bản cài Windows `.exe`; gỡ giới hạn chiều rộng `340px` để hiển thị trọn vẹn tên đề thi dài.
+
 ## 15/12/2026 — Exam Studio 0.5.7: Sửa hướng thu gọn đường nối trong Sơ đồ cây (Mind Map)
 
 - **Sửa lỗi animation thu gọn nhánh Mind Map**: Khi thu gọn nhánh con của một nút (ví dụ nút `2.2`), kiểm tra trực tiếp tọa độ nút cha trong `nextNodeMap` trước khi leo lên nút tổ tiên, đảm bảo toàn bộ đường nối Bezier và nút con rút chính xác về đúng nút cha thay vì bị rút nhầm về nút ông nội.

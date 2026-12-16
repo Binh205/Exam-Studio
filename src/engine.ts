@@ -440,6 +440,11 @@ export function validateBackup(input: unknown): AppData {
   if (preferences?.examPresets !== undefined && (!Array.isArray(preferences.examPresets) ||
     !preferences.examPresets.every(preset => validExamPreset(preset) && subjectIds.has(preset.subjectId)) ||
     new Set(preferences.examPresets.map(preset => preset.id)).size !== preferences.examPresets.length)) throw new Error('Danh sách mẫu đề không hợp lệ.');
+  if (preferences?.examSets !== undefined && (!Array.isArray(preferences.examSets) ||
+    preferences.examSets.some(set => !set || typeof set.id !== 'string' || !set.id || typeof set.subjectId !== 'string' || !subjectIds.has(set.subjectId) ||
+      typeof set.name !== 'string' || !set.name.trim() || !Number.isInteger(set.duration) || set.duration < 0 || set.duration > 600 ||
+      !Array.isArray(set.questions) || !set.questions.length || !Number.isFinite(set.createdAt)) ||
+    new Set(preferences.examSets.map(set => set.id)).size !== preferences.examSets.length)) throw new Error('Danh sách mã đề luyện riêng không hợp lệ.');
   const notifications = data.notifications;
   if (notifications !== undefined && (!Array.isArray(notifications) || notifications.some(notice =>
     !notice || typeof notice.id !== 'string' || typeof notice.operation !== 'string' || typeof notice.reason !== 'string' ||

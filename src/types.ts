@@ -46,6 +46,15 @@ export interface ExamPreset {
   settings: ExamSettings;
   topic?: string;
 }
+export interface ExamSet {
+  id: string;
+  subjectId: string;
+  name: string;
+  duration: number;
+  questions: Question[];
+  createdAt: number;
+  mergedToBankAt?: number;
+}
 export interface Attempt {
   id: string;
   subject: string;
@@ -69,6 +78,7 @@ export interface AppData {
     fontFamily?: string;
     customFonts?: CustomFont[];
     examPresets?: ExamPreset[];
+    examSets?: ExamSet[];
   };
   version: 1;
   revision: number;
