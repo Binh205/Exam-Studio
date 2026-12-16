@@ -4,6 +4,7 @@ import { validExamPreset } from './presets.ts';
 import { codeSlots, contentParts, imageSlots, isRichHtmlEmpty, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
 import { validateCustomFont } from './fonts.ts';
 import { isMediaUri } from './media.ts';
+import { questionContentFingerprint } from './duplicates.ts';
 
 type Value = number | string | boolean | null | Value[];
 type Scope = Record<string, Value>;
@@ -269,61 +270,82 @@ export function matches(q: Question, rule: Rule): boolean {
   return (rule.topic === '*' || q.topic === rule.topic) && (rule.difficulty === '*' || q.difficulty === rule.difficulty);
 }
 
+function deduplicateQuestionPool(questions: Question[]): Question[] {
+  const byKey = new Map<string, Question>();
+  for (const q of questions) {
+    const key = questionContentFingerprint(q);
+    const existing = byKey.get(key);
+    if (!existing || ((q.contentVersion ?? 0) > (existing.contentVersion ?? 0))) {
+      byKey.set(key, q);
+    }
+  }
+  return [...byKey.values()];
+}
+
 // Bipartite matching allocates overlapping rules without losing an available valid allocation.
 export function selectQuestions(questions: Question[], rules: Rule[], randomize = true): Question[] {
   if (!rules.length || rules.some(r => !Number.isSafeInteger(r.count) || r.count < 0)) throw new Error('Số câu yêu cầu chưa hợp lệ.');
   if (!rules.some(rule => rule.count)) throw new Error('Vui lòng chọn ít nhất một câu hỏi.');
-  const candidates: number[][] = [];
-  const owners = new Map<number, number>();
-  function allocate(slot: number): boolean {
-    const pending = [slot];
-    const reachedFrom = new Map<number, number>();
-    const displaced = new Map<number, number>();
-    const scanned = new Set<number[]>();
-    for (let i = 0; i < pending.length; i++) {
-      const current = pending[i];
-      const eligible = candidates[current];
-      if (scanned.has(eligible)) continue;
-      scanned.add(eligible);
-      for (const question of eligible) {
-        if (reachedFrom.has(question)) continue;
-        reachedFrom.set(question, current);
-        const owner = owners.get(question);
-        if (owner === undefined) {
-          let freeQuestion: number | undefined = question;
-          while (freeQuestion !== undefined) {
-            const newOwner: number = reachedFrom.get(freeQuestion)!;
-            owners.set(freeQuestion, newOwner);
-            freeQuestion = displaced.get(newOwner);
+  const uniquePool = deduplicateQuestionPool(questions);
+  const runAllocation = (pool: Question[]): Question[] => {
+    const candidates: number[][] = [];
+    const owners = new Map<number, number>();
+    function allocate(slot: number): boolean {
+      const pending = [slot];
+      const reachedFrom = new Map<number, number>();
+      const displaced = new Map<number, number>();
+      const scanned = new Set<number[]>();
+      for (let i = 0; i < pending.length; i++) {
+        const current = pending[i];
+        const eligible = candidates[current];
+        if (scanned.has(eligible)) continue;
+        scanned.add(eligible);
+        for (const question of eligible) {
+          if (reachedFrom.has(question)) continue;
+          reachedFrom.set(question, current);
+          const owner = owners.get(question);
+          if (owner === undefined) {
+            let freeQuestion: number | undefined = question;
+            while (freeQuestion !== undefined) {
+              const newOwner: number = reachedFrom.get(freeQuestion)!;
+              owners.set(freeQuestion, newOwner);
+              freeQuestion = displaced.get(newOwner);
+            }
+            return true;
           }
-          return true;
+          displaced.set(owner, question);
+          pending.push(owner);
         }
-        displaced.set(owner, question);
-        pending.push(owner);
+      }
+      return false;
+    }
+    for (const [index, rule] of rules.entries()) {
+      if (!rule.count) continue;
+      const indices = pool.flatMap((question, i) => matches(question, rule) ? [i] : []);
+      const eligible = randomize ? shuffle(indices) : indices;
+      let free = 0;
+      for (let assigned = 0; assigned < rule.count; assigned++) {
+        const slot = candidates.length;
+        candidates.push(eligible);
+        while (free < eligible.length && owners.has(eligible[free])) free++;
+        if (free < eligible.length) {
+          owners.set(eligible[free++], slot);
+          continue;
+        }
+        if (owners.size < pool.length && allocate(slot)) continue;
+        const topic = rule.topic === '*' ? 'Tất cả chủ đề' : rule.topic;
+        const difficulty = ({ easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' })[rule.difficulty as Difficulty];
+        throw new Error(`Không đủ câu cho nhóm ${index + 1} (${topic}${difficulty ? ` · ${difficulty}` : ''}). Hãy giảm nhóm từ ${rule.count} xuống ${assigned} câu hoặc đổi bộ lọc.`);
       }
     }
-    return false;
+    return [...owners.entries()].sort((a, b) => a[1] - b[1]).map(([index]) => pool[index]);
+  };
+  try {
+    return runAllocation(uniquePool);
+  } catch (error) {
+    if (uniquePool.length < questions.length) return runAllocation(questions);
+    throw error;
   }
-  for (const [index, rule] of rules.entries()) {
-    if (!rule.count) continue;
-    const indices = questions.flatMap((question, i) => matches(question, rule) ? [i] : []);
-    const eligible = randomize ? shuffle(indices) : indices;
-    let free = 0;
-    for (let assigned = 0; assigned < rule.count; assigned++) {
-      const slot = candidates.length;
-      candidates.push(eligible);
-      while (free < eligible.length && owners.has(eligible[free])) free++;
-      if (free < eligible.length) {
-        owners.set(eligible[free++], slot);
-        continue;
-      }
-      if (owners.size < questions.length && allocate(slot)) continue;
-      const topic = rule.topic === '*' ? 'Tất cả chủ đề' : rule.topic;
-      const difficulty = ({ easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' })[rule.difficulty as Difficulty];
-      throw new Error(`Không đủ câu cho nhóm ${index + 1} (${topic}${difficulty ? ` · ${difficulty}` : ''}). Hãy giảm nhóm từ ${rule.count} xuống ${assigned} câu hoặc đổi bộ lọc.`);
-    }
-  }
-  return [...owners.entries()].sort((a, b) => a[1] - b[1]).map(([index]) => questions[index]);
 }
 
 export function examRules(settings: ExamSettings): Rule[] {
@@ -418,6 +440,11 @@ export function validateBackup(input: unknown): AppData {
   if (preferences?.examPresets !== undefined && (!Array.isArray(preferences.examPresets) ||
     !preferences.examPresets.every(preset => validExamPreset(preset) && subjectIds.has(preset.subjectId)) ||
     new Set(preferences.examPresets.map(preset => preset.id)).size !== preferences.examPresets.length)) throw new Error('Danh sách mẫu đề không hợp lệ.');
+  if (preferences?.examSets !== undefined && (!Array.isArray(preferences.examSets) ||
+    preferences.examSets.some(set => !set || typeof set.id !== 'string' || !set.id || typeof set.subjectId !== 'string' || !subjectIds.has(set.subjectId) ||
+      typeof set.name !== 'string' || !set.name.trim() || !Number.isInteger(set.duration) || set.duration < 0 || set.duration > 600 ||
+      !Array.isArray(set.questions) || !set.questions.length || !Number.isFinite(set.createdAt)) ||
+    new Set(preferences.examSets.map(set => set.id)).size !== preferences.examSets.length)) throw new Error('Danh sách mã đề luyện riêng không hợp lệ.');
   const notifications = data.notifications;
   if (notifications !== undefined && (!Array.isArray(notifications) || notifications.some(notice =>
     !notice || typeof notice.id !== 'string' || typeof notice.operation !== 'string' || typeof notice.reason !== 'string' ||

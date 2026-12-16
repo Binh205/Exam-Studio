@@ -140,6 +140,17 @@ export function buildDevSeedData(): { subjects: Subject[]; history: Attempt[]; p
       codeBlocks: { code1: 'for (int i = 0; i < 3; i++) {\n  console.log(i);\n}' },
       explanation: 'Khi bấm Sửa câu hỏi này, code cũ sẽ tự động gộp vào trình soạn thảo mới.',
     },
+    {
+      id: 'demo-code-block-v1-dup',
+      topic: 'Khối code & Con trỏ',
+      difficulty: 'medium',
+      contentVersion: 1,
+      question: 'Đoạn mã C++ sau sử dụng con trỏ int *p sẽ in ra giá trị nào?\n[code1]',
+      options: ['15', '10', '5', 'Lỗi biên dịch'],
+      answer: 0,
+      codeBlocks: { code1: 'int a = 10;\nint *p = &a;\n*p += 5;\ncout << a;' },
+      explanation: 'Bản cũ (v1) trùng nội dung với câu Rich HTML (v2) để test hộp thoại So sánh & Xóa câu trùng.',
+    },
   ]);
 
   const dbQuestions = normalizeQuestions([

@@ -54,7 +54,7 @@ jobs:
       - name: TypeScript check & Vite build
         run: npm run build
       - name: Run unit tests
-        run: node --experimental-transform-types --test tests/document-workspace.test.ts tests/library-zip.test.ts tests/bundle.test.ts tests/editor-fonts.test.ts tests/engine.test.ts tests/sqlite.test.ts
+        run: node --experimental-transform-types --test tests/document-workspace.test.ts tests/duplicates.test.ts tests/library-zip.test.ts tests/bundle.test.ts tests/editor-fonts.test.ts tests/engine.test.ts tests/sqlite.test.ts
 
   rust-ci:
     name: Rust Check & Tests
