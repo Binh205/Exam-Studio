@@ -18,7 +18,19 @@ Whenever any code change, bug fix, or feature update is built for release, packa
    - `CHANGELOG.md` (add a new dated section for the new version)
 4. **Release packaging**:
    - Run `scripts/package-update.ps1` to generate the signed Windows installer and updater manifest in `release/update-v<version>/`.
-   - Commit the version bump and create/push a new annotated Git tag `v<version>`.
+   - Commit the version bump on the active `feature/*` / `fix/*` / `chore/*` branch, merge via PR into `dev` and then `main`, and create/push the annotated Git tag `v<version>` on `main` (see Git Branching Rule below).
+
+## Git Branching & PR Workflow Rule (`feature/* → dev → main`)
+
+Always follow [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md):
+
+1. **NEVER commit or push directly to `dev` or `main`** (even if the local Git credentials have admin bypass on GitHub Rulesets).
+2. **Always branch from `dev`** before committing any change, using a valid branch prefix accepted by CI (`Branch Policy`):
+   - `feature/*`, `fix/*`, `bugfix/*`, `hotfix/*`, `chore/*`, `docs/*`, `refactor/*`, `test/*`.
+3. **Push the working branch** (`git push -u origin <branch>`) so changes go through a **Pull Request → `dev`** with all CI checks green (`Branch Policy`, `Build & Unit Tests`, `Rust Check & Tests`).
+4. **Release promotion (`dev → main`)**:
+   - Only merge into `main` via a PR originating from `dev`.
+   - Create and push release tags (`v<version>`) on `main` after the `dev → main` PR is merged (unless the user explicitly instructs otherwise).
 
 ## UI Motion & Transition Rule (`0.5s` Default)
 
