@@ -126,21 +126,20 @@ export function mountDocumentWorkspace(params: {
   container.innerHTML = `
     <div class="doc-ws-body ${mode === 'edit' ? 'is-editing' : 'is-reading'} ${tocVisible ? 'has-toc' : ''}" id="doc-ws-body" style="--doc-toc-w: ${tocWidth}px">
       ${hasToc ? `
+      <button type="button" class="doc-toc-toggle" id="doc-toc-toggle" data-doc-toc="toggle" title="${tocVisible ? 'Thu gọn mục lục' : 'Hiện mục lục'}" aria-label="${tocVisible ? 'Thu gọn mục lục' : 'Hiện mục lục'}" aria-expanded="${tocVisible}">
+        <span class="pt-icon pt-icon-open">${icons.bulletList}</span>
+        <span class="pt-icon pt-icon-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></span>
+      </button>
       <aside class="doc-toc-panel" id="doc-toc-panel" aria-hidden="${!tocVisible}">
         <div class="doc-toc-inner">
           <div class="doc-toc-head">
             <span>Mục lục</span>
-            <button type="button" class="doc-toc-close" data-doc-toc="close" title="Thu gọn mục lục" aria-label="Thu gọn mục lục">×</button>
           </div>
           <nav class="doc-toc-list" id="doc-toc-list" aria-label="Mục lục tài liệu"></nav>
         </div>
       </aside>
       <div class="doc-toc-resizer" id="doc-toc-resizer" role="separator" aria-orientation="vertical" aria-label="Kéo để chỉnh độ rộng mục lục" title="Kéo để chỉnh độ rộng mục lục"></div>` : ''}
       <div class="doc-stage-wrap">
-        ${hasToc ? `
-        <button type="button" class="doc-toc-fab" id="doc-toc-fab" data-doc-toc="open" title="Hiện mục lục" aria-label="Hiện mục lục" tabindex="${tocVisible ? '-1' : '0'}">
-          ${icons.bulletList}
-        </button>` : ''}
         <div class="doc-stage" id="doc-stage">
           <div class="doc-paper" id="doc-paper" style="--doc-zoom: 1">
             <div class="doc-read-view" id="doc-read-view"></div>
@@ -282,7 +281,7 @@ export function mountDocumentWorkspace(params: {
   const bodyEl = container.querySelector<HTMLElement>('#doc-ws-body')!;
   const tocPanel = container.querySelector<HTMLElement>('#doc-toc-panel');
   const tocResizer = container.querySelector<HTMLElement>('#doc-toc-resizer');
-  const tocFab = container.querySelector<HTMLElement>('#doc-toc-fab');
+  const tocToggle = container.querySelector<HTMLButtonElement>('#doc-toc-toggle');
   const tocList = container.querySelector<HTMLElement>('#doc-toc-list');
   const stageEl = container.querySelector<HTMLElement>('#doc-stage')!;
   const paperEl = container.querySelector<HTMLElement>('#doc-paper')!;
@@ -294,7 +293,11 @@ export function mountDocumentWorkspace(params: {
     if (!hasToc) return;
     tocVisible = visible;
     tocPanel?.setAttribute('aria-hidden', String(!tocVisible));
-    tocFab?.setAttribute('tabindex', tocVisible ? '-1' : '0');
+    if (tocToggle) {
+      tocToggle.setAttribute('aria-expanded', String(tocVisible));
+      tocToggle.setAttribute('aria-label', tocVisible ? 'Thu gọn mục lục' : 'Hiện mục lục');
+      tocToggle.title = tocVisible ? 'Thu gọn mục lục' : 'Hiện mục lục';
+    }
     bodyEl.classList.toggle('has-toc', tocVisible);
   }
 

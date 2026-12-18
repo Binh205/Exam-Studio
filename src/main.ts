@@ -4,11 +4,11 @@ import rust from 'highlight.js/lib/languages/rust';
 import { createAttempt, examRules, instantiate, matches, normalizeQuestionImport, normalizeQuestions, QuestionGenerationError, QuestionImportError, retryMissedQuestions, selectQuestions, stats, validateBackup } from './engine';
 import { desktop, emptyData, invoke, openStorage, readData, updateData } from './storage';
 import { version as appVersion } from '../package.json';
-import type { AppData, Attempt, CustomFont, ErrorNotice, ExamPreset, ExamSet, ExamSettings, Question, Subject } from './types';
+import type { AppData, Attempt, CustomFont, ErrorNotice, ExamPreset, ExamSet, ExamSettings, Question, QuestionGroup, Subject } from './types';
 import { codeSlots, imageSlots, legacyQuestionToEditorFields, plainTextFromHtml, questionCode, questionImages, renderProse, renderRichHtml, usedAttachments, type Attachment } from './content';
 import { allFontOptions, applyAppFont, DEFAULT_FONT_FAMILY, registerCustomFonts, sanitizeFontName } from './fonts';
 import { mountQuestionEditor, type QuestionEditorController } from './editor';
-import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
+import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_PPL_SUBJECT_ID, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
 import { buildStarterSampleData, seedStarterLibraryDocuments, STARTER_SUBJECT_ID } from './starterSeed';
 import { closeCustomSelect, enhanceSelects } from './select';
 import { addLibraryFile, buildAiPromptFromDocuments, deleteLibraryDocumentsForever, documentKindLabel, formatFileSize, getDocumentBlob, listLibraryDocuments, openDocumentNative, restoreLibraryDocuments, saveLibraryDocument, trashLibraryDocuments, updateLibraryDocumentBytes, type DocumentKind, type LibraryDocument } from './library';
@@ -116,6 +116,7 @@ let historyPageSize = preferredPageSize('history');
 let busy = false;
 let rememberDuration = true;
 let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
+let editingGroup: { subjectId: string; groupId: string | null; originalIds: string[] } | null = null;
 let activeQuestionEditor: QuestionEditorController | null = null;
 let activeMindMap: MindMapController | null = null;
 let mindmapDocId: string | null = null;
@@ -135,6 +136,7 @@ interface DupCompareState {
   confirmSide: 'left' | 'right' | null;
 }
 let dupCompare: DupCompareState | null = null;
+let dupHighlightOn = false;
 interface PendingExamSetEntry {
   fileName: string;
   name: string;
@@ -178,6 +180,13 @@ let pendingImportFiles: PendingImportFile[] = [];
 let setupSubjectBeforeJump: string | null = null;
 let studyTopic: { subjectId: string; name: string } | null = null;
 let lastFocus: HTMLElement | null = null;
+let lastPassageScroll: { groupId: string; scrollTop: number } | null = null;
+let passageCollapsed = false;
+let paletteCollapsed = false;
+let passageRatio = (() => {
+  const n = Number(preference('passage-ratio', '48'));
+  return Number.isFinite(n) && n >= 25 && n <= 70 ? n : 48;
+})();
 let fontSize = Number(preference('font-size', '18')) || 18;
 let settings: ExamSettings = {
   count: 20, duration: 45, mode: 'exam', shuffleQuestions: true,
@@ -238,6 +247,14 @@ function icon(name: string): string {
     trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>',
     edit: '<path d="m16 3 5 5L9 20H4v-5zM13 6l5 5"/>',
     sort: '<path d="M4 7h12M4 12h9M4 17h6m9-13v16m-3-3 3 3 3-3"/>',
+    panelLeftClose: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m15 9-3 3 3 3"/>',
+    panelLeftOpen: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/>',
+    panelRightClose: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/><path d="m9 9 3 3-3 3"/>',
+    panelRightOpen: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/><path d="m11 9-3 3 3 3"/>',
+    tocList: '<circle cx="4.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><line x1="9" y1="6.5" x2="20" y2="6.5" stroke-width="2.1"/><circle cx="4.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><line x1="9" y1="12" x2="20" y2="12" stroke-width="2.1"/><circle cx="4.5" cy="17.5" r="1.4" fill="currentColor" stroke="none"/><line x1="9" y1="17.5" x2="20" y2="17.5" stroke-width="2.1"/>',
+    chevronLeft: '<path d="m15 6-6 6 6 6" stroke-width="2.2"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
   };
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? paths.setup}</svg>`;
 }
@@ -309,6 +326,48 @@ function notify(message: string, error = false) {
   document.querySelector('#notifications')!.append(item);
   setTimeout(() => item.remove(), error ? 8000 : 3500);
 }
+const UI_SCALES = [75, 80, 85, 90, 95, 100, 110, 120, 125];
+function clampUiScale(value: number): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.max(70, Math.min(140, Math.round(value)));
+}
+function currentUiScale(): number {
+  const saved = data.preferences?.uiScale;
+  if (typeof saved === 'number' && Number.isFinite(saved)) return clampUiScale(saved);
+  return clampUiScale(Number(preference('ui-scale', '100')) || 100);
+}
+function applyUiScale(scalePercent = currentUiScale()) {
+  const scale = clampUiScale(scalePercent);
+  setPreference('ui-scale', String(scale));
+  if (window.__TAURI__) {
+    invoke<void>('set_zoom', { scale: scale / 100 }).catch(() => { /* fallback ignored */ });
+  } else {
+    document.documentElement.style.zoom = scale === 100 ? '' : `${scale}%`;
+  }
+  const headerEl = root.querySelector<HTMLElement>('.app-header');
+  if (headerEl) document.documentElement.style.setProperty('--header-h', `${headerEl.offsetHeight}px`);
+}
+async function setUiScale(scalePercent: number, announce = false) {
+  const scale = clampUiScale(scalePercent);
+  applyUiScale(scale);
+  const scaleValueEl = document.querySelector<HTMLElement>('#ui-scale-value');
+  if (scaleValueEl) scaleValueEl.textContent = `${scale}%`;
+  try {
+    await commit(draft => { ensurePreferences(draft).uiScale = scale; });
+  } catch { /* Preference already applied locally. */ }
+  if (announce) notify(`Tỷ lệ hiển thị: ${scale}%`);
+}
+function stepUiScale(delta: -1 | 1) {
+  const cur = currentUiScale();
+  if (delta > 0) {
+    const next = UI_SCALES.find(s => s > cur) ?? Math.min(140, cur + 10);
+    void setUiScale(next, true);
+  } else {
+    const prev = [...UI_SCALES].reverse().find(s => s < cur) ?? Math.max(70, cur - 10);
+    void setUiScale(prev, true);
+  }
+}
+
 function applyTheme() {
   const choice = data.preferences?.theme ?? preference('theme', 'light');
   document.documentElement.dataset.theme = choice === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
@@ -320,6 +379,7 @@ function applyTheme() {
   void registerCustomFonts(customFonts);
 }
 applyTheme();
+applyUiScale();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 async function commit(change: (draft: AppData) => void) {
@@ -344,6 +404,10 @@ channel?.addEventListener('message', async () => {
 });
 
 function render() {
+  const prevPassage = root.querySelector<HTMLElement>('.passage-scroll[data-group-id]');
+  if (prevPassage?.dataset.groupId) {
+    lastPassageScroll = { groupId: prevPassage.dataset.groupId, scrollTop: prevPassage.scrollTop };
+  }
   const paletteOpen = matchMedia('(min-width: 761px)').matches || !!root.querySelector('details.palette-details[open]');
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
@@ -364,7 +428,7 @@ function render() {
         <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">
       </a>
       ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
-      <div class="header-actions">${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
+      <div class="header-actions">${view === 'exam' && data.active ? `<div class="timer header-timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>` : ''}${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
     </div></header>
     <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'library' ? libraryView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : view === 'feedback' ? feedbackView() : examView(view === 'review')}</main>
     ${inExam ? '' : `<footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
@@ -375,10 +439,58 @@ function render() {
     if (typeof start === 'number' && ['text', 'search'].includes(next?.type ?? '')) next?.setSelectionRange(start, end);
   }
   root.querySelector('details.palette-details')?.toggleAttribute('open', paletteOpen);
+  if (lastPassageScroll) {
+    const nextPassage = root.querySelector<HTMLElement>('.passage-scroll[data-group-id]');
+    if (nextPassage && nextPassage.dataset.groupId === lastPassageScroll.groupId) {
+      nextPassage.scrollTop = lastPassageScroll.scrollTop;
+    } else if (!nextPassage) {
+      lastPassageScroll = null;
+    }
+  }
   enhanceSelects(root);
   bindScoreChartInteractions();
+  bindPassageResizer();
+  const headerEl = root.querySelector<HTMLElement>('.app-header');
+  if (headerEl) document.documentElement.style.setProperty('--header-h', `${headerEl.offsetHeight}px`);
   hydrateMediaImages(root);
   updateClock();
+}
+
+function bindPassageResizer() {
+  const split = root.querySelector<HTMLElement>('.exam-split-card');
+  const resizer = split?.querySelector<HTMLElement>('.passage-resizer');
+  if (!split || !resizer) return;
+  resizer.addEventListener('dblclick', () => {
+    passageRatio = 46;
+    split.style.setProperty('--passage-col', `${passageRatio}%`);
+    setPreference('passage-ratio', String(passageRatio));
+  });
+  resizer.addEventListener('pointerdown', (e: PointerEvent) => {
+    if (e.button !== 0 || split.classList.contains('is-collapsed')) return;
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    resizer.classList.add('is-dragging');
+    split.classList.add('is-resizing');
+    document.body.classList.add('is-resizing-split');
+    const rect = split.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => {
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      passageRatio = Math.max(25, Math.min(68, Math.round(pct * 10) / 10));
+      split.style.setProperty('--passage-col', `${passageRatio}%`);
+    };
+    const onUp = () => {
+      resizer.classList.remove('is-dragging');
+      split.classList.remove('is-resizing');
+      document.body.classList.remove('is-resizing-split');
+      resizer.removeEventListener('pointermove', onMove);
+      resizer.removeEventListener('pointerup', onUp);
+      resizer.removeEventListener('pointercancel', onUp);
+      setPreference('passage-ratio', String(passageRatio));
+    };
+    resizer.addEventListener('pointermove', onMove);
+    resizer.addEventListener('pointerup', onUp);
+    resizer.addEventListener('pointercancel', onUp);
+  });
 }
 
 function bindScoreChartInteractions() {
@@ -795,24 +907,90 @@ function pageNavigation(list: 'bank' | 'history', page: number, pages: number): 
     ${button(`${list}-next`, 'Trang sau', 'secondary', page === pages - 1 ? 'disabled' : '')}
   </nav>`;
 }
+type BankEntry =
+  | { kind: 'single'; question: Question; startNumber: number }
+  | { kind: 'group'; group: QuestionGroup; questions: Question[]; startNumber: number };
+
+function buildBankEntries(questions: Question[]): BankEntry[] {
+  const entries: BankEntry[] = [];
+  const byGroup = new Map<string, Extract<BankEntry, { kind: 'group' }>>();
+  let number = 1;
+  for (const q of questions) {
+    if (!q.group?.id) {
+      entries.push({ kind: 'single', question: q, startNumber: number });
+      number++;
+      continue;
+    }
+    let entry = byGroup.get(q.group.id);
+    if (!entry) {
+      entry = { kind: 'group', group: q.group, questions: [], startNumber: number };
+      byGroup.set(q.group.id, entry);
+      entries.push(entry);
+    }
+    entry.questions.push(q);
+    number++;
+  }
+  let running = 1;
+  for (const entry of entries) {
+    entry.startNumber = running;
+    if (entry.kind === 'group') {
+      entry.questions.sort((a, b) => (a.group?.order ?? 0) - (b.group?.order ?? 0));
+      running += entry.questions.length;
+    } else {
+      running++;
+    }
+  }
+  return entries;
+}
+
+function bankGroupCard(entry: Extract<BankEntry, { kind: 'group' }>): string {
+  const { group, questions, startNumber } = entry;
+  const endNumber = startNumber + questions.length - 1;
+  const rangeLabel = questions.length > 1 ? `Câu ${startNumber}–${endNumber}` : `Câu ${startNumber}`;
+  const topics = [...new Set(questions.map(q => q.topic))];
+  const diffs = [...new Set(questions.map(q => q.difficulty))];
+  const actions = `<div class="bank-row-actions">${button('edit-group', bankEditSvg, 'icon-button bank-edit-icon', `data-id="${esc(group.id)}" title="Sửa nhóm câu hỏi" aria-label="Sửa nhóm câu hỏi"`)}${button('delete-group', icon('trash'), 'icon-button danger', `data-id="${esc(group.id)}" title="Xóa cả nhóm câu hỏi" aria-label="Xóa cả nhóm câu hỏi"`)}</div>`;
+  const subRows = questions.map((q, idx) => bankCard(q, startNumber + idx)).join('');
+  return `<article class="bank-row bank-group-row" id="bank-group-${esc(group.id)}" tabindex="-1">
+    <div class="bank-row-main">
+      <div class="bank-cell-num"><strong>${rangeLabel}</strong><span class="tag tag-group bank-group-count">Nhóm · ${questions.length} câu</span></div>
+      <div class="bank-cell-content">
+        ${group.title ? `<div class="bank-group-title">${esc(group.title)}</div>` : ''}
+        <div class="bank-group-passage">${groupPassageMarkup(group, true)}</div>
+        <div class="bank-row-sub">
+          <button type="button" class="bank-answer-toggle" data-action="toggle-bank-group" aria-expanded="false">${bankChevronSvg}<span>Xem ${questions.length} câu hỏi con trong nhóm</span></button>
+        </div>
+      </div>
+      <div class="bank-cell-topic">${topics.map(t => `<span class="tag bank-pill">${esc(t)}</span>`).join('')}</div>
+      <div class="bank-cell-diff">${diffs.map(d => `<span class="tag bank-pill difficulty-${d}">${difficultyNames[d]}</span>`).join('')}</div>
+      <div class="bank-cell-actions">${actions}</div>
+    </div>
+    <div class="bank-group-drawer" aria-hidden="true"><div class="bank-group-inner">${subRows}</div></div>
+  </article>`;
+}
+
 function bankView(): string {
   const subject = currentSubject();
   if (!subject) return pageHeading('Ngân hàng câu hỏi', 'Quản lý môn học và tài liệu của bạn.', button('choose-subject', 'Môn học', 'primary')) + emptyState('Ngân hàng đang trống', 'Tạo môn học hoặc nạp ngân hàng câu hỏi JSON.', button('choose-subject', 'Tạo môn học', 'primary') + button('import', `${icon('upload')} Nạp JSON`));
-  const filtered = subject.questions.filter(q => (selectedTopics === null || selectedTopics.includes(q.topic)) && (difficultyFilter === '*' || q.difficulty === difficultyFilter) && `${q.id} ${q.question} ${q.code} ${q.topic} ${q.explanation}`.toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
-  const pages = Math.max(1, Math.ceil(filtered.length / bankPageSize));
+  const kw = query.trim().toLocaleLowerCase('vi');
+  const filtered = subject.questions.filter(q => (selectedTopics === null || selectedTopics.includes(q.topic)) && (difficultyFilter === '*' || q.difficulty === difficultyFilter) && `${q.id} ${q.question} ${q.code} ${q.topic} ${q.explanation} ${q.group?.title ?? ''} ${q.group?.passage ?? ''} ${q.group?.code ?? ''}`.toLocaleLowerCase('vi').includes(kw));
+  const entries = buildBankEntries(filtered);
+  const pages = Math.max(1, Math.ceil(entries.length / bankPageSize));
   bankPage = Math.max(0, Math.min(bankPage, pages - 1));
   const first = bankPage * bankPageSize;
-  const slice = filtered.slice(first, first + bankPageSize);
-  const startNum = filtered.length ? first + 1 : 0;
-  const endNum = first + slice.length;
+  const slice = entries.slice(first, first + bankPageSize);
+  const startNum = slice.length ? slice[0].startNumber : 0;
+  const lastEntry = slice[slice.length - 1];
+  const endNum = lastEntry ? (lastEntry.kind === 'group' ? lastEntry.startNumber + lastEntry.questions.length - 1 : lastEntry.startNumber) : 0;
+  const groupCount = entries.filter(e => e.kind === 'group').length;
   const tableContent = slice.length
     ? `<div class="bank-table-head"><span>Câu</span><span>Nội dung câu hỏi</span><span>Chủ đề</span><span>Độ khó</span><span>Thao tác</span></div>
-       <div class="bank-rows">${slice.map((q, i) => bankCard(q, first + i + 1)).join('')}</div>`
+       <div class="bank-rows">${slice.map(entry => entry.kind === 'group' ? bankGroupCard(entry) : bankCard(entry.question, entry.startNumber)).join('')}</div>`
     : `<div class="bank-empty-cell">${emptyState('Chưa tìm thấy câu phù hợp', 'Thử từ khóa khác hoặc xóa bộ lọc.', button('reset-filters', 'Xóa bộ lọc'))}</div>`;
   const footer = `<div class="bank-table-footer">
     <div class="bank-footer-left">
-      <span class="meta">Hiển thị <strong>${startNum}–${endNum}</strong> trong <strong>${filtered.length}</strong> câu</span>
-      <label class="bank-page-size-label"><span>Số dòng:</span><select id="bank-page-size" aria-label="Số câu mỗi trang">${pageSizes.map(n => `<option value="${n}"${selected(String(n), String(bankPageSize))}>${n} / trang</option>`).join('')}</select></label>
+      <span class="meta">Hiển thị <strong>${startNum}–${endNum}</strong> trong <strong>${filtered.length}</strong> câu${groupCount ? ` (${groupCount} nhóm đề chung)` : ''}</span>
+      <label class="bank-page-size-label"><span>Số dòng:</span><select id="bank-page-size" aria-label="Số mục mỗi trang">${pageSizes.map(n => `<option value="${n}"${selected(String(n), String(bankPageSize))}>${n} / trang</option>`).join('')}</select></label>
     </div>
     <nav class="bank-pager" aria-label="Trang ngân hàng câu hỏi">
       ${button('bank-prev', '‹ Trước', 'secondary bank-page-btn', bankPage === 0 ? 'disabled' : '')}
@@ -822,10 +1000,10 @@ function bankView(): string {
     </nav>
   </div>`;
   const dupCount = findBankDuplicates(subject.questions).length;
-  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', (dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng')) + button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất ZIP`) + button('import', `${icon('upload')} Nạp đề`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
+  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', (dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng')) + button('open-library', `${icon('library')} Tài liệu`) + button('export-subject', `${icon('download')} Xuất ZIP`) + button('import', `${icon('upload')} Nạp đề`) + button('add-group', `${icon('plus')} Thêm nhóm`) + button('add-question', `${icon('plus')} Thêm câu hỏi`, 'primary'))}
     <section class="panel bank-toolbar bank-toolbar-single">
       ${bankSubjectPicker()}
-      <label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label>
+      <label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, đề nhóm, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label>
       ${button('choose-topics', `Chủ đề · ${selectedTopics === null ? 'Tất cả' : selectedTopics.length + ' đã chọn'}`, 'secondary bank-filter-btn')}
       <select id="difficulty-filter" class="bank-filter-select" aria-label="Lọc độ khó"><option value="*">Tất cả độ khó</option>${Object.entries(difficultyNames).map(([k, v]) => `<option value="${k}"${selected(k, difficultyFilter)}>${v}</option>`).join('')}</select>
     </section>
@@ -914,6 +1092,47 @@ function questionBody(q: Question, controls = true): string {
   return `<div class="question-text">${questionProse(q, q.question, controls)}</div>${extra}`;
 }
 
+function groupPassageMarkup(group: QuestionGroup, controls = true): string {
+  const fakeQ: Question = {
+    id: group.id, topic: '', difficulty: 'medium', question: group.passage, options: [], answer: 0,
+    code: group.code ?? '', image: group.image ?? '', imageCaption: group.imageCaption ?? '',
+    contentVersion: group.contentVersion, explanation: '',
+  };
+  const bodyHtml = group.contentVersion === 2
+    ? renderRichHtml(group.passage, {
+      highlightCode: highlightCodeCached,
+      controls,
+      copyButtonHtml: button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"'),
+    })
+    : group.contentVersion === 1
+      ? renderProse(group.passage, slot => attachmentMarkup(fakeQ, slot, controls))
+      : esc(group.passage).replace(/\r?\n/g, '<br>');
+  const extraCode = group.code && group.contentVersion !== 2
+    ? (attachmentMarkup(fakeQ, 'code1', controls) ?? '')
+    : '';
+  const extraImage = group.image && group.contentVersion !== 2
+    ? (attachmentMarkup(fakeQ, 'image1', controls) ?? '')
+    : '';
+  return `<div class="passage-body prose">${bodyHtml}</div>${extraCode}${extraImage}`;
+}
+
+function groupIndicesInAttempt(a: Attempt, groupId: string): number[] {
+  const indices: number[] = [];
+  for (let i = 0; i < a.questions.length; i++) {
+    if (a.questions[i].group?.id === groupId) indices.push(i);
+  }
+  return indices;
+}
+
+function formatQuestionRange(indices: number[]): string {
+  if (!indices.length) return '';
+  if (indices.length === 1) return `Câu ${indices[0] + 1}`;
+  const contiguous = indices.every((v, idx) => idx === 0 || v === indices[idx - 1] + 1);
+  return contiguous
+    ? `Câu ${indices[0] + 1}–${indices[indices.length - 1] + 1}`
+    : `Câu ${indices.map(i => i + 1).join(', ')}`;
+}
+
 type PaperContent = 'exam' | 'answers' | 'solutions';
 
 function paperMarkup(draft: Attempt, content: PaperContent): string {
@@ -925,12 +1144,21 @@ function paperMarkup(draft: Attempt, content: PaperContent): string {
   if (content === 'answers') {
     return header + `<ol class="paper-answers">${draft.questions.map(q => `<li>${String.fromCharCode(65 + q.answer)}</li>`).join('')}</ol>`;
   }
-  return header + draft.questions.map((q, index) => `<section class="paper-question">
+  let lastGroupId: string | undefined;
+  return header + draft.questions.map((q, index) => {
+    let passageBlock = '';
+    if (q.group && q.group.id !== lastGroupId) {
+      const range = formatQuestionRange(groupIndicesInAttempt(draft, q.group.id));
+      passageBlock = `<section class="paper-passage"><h4>Đề bài chung (${range})${q.group.title ? ` · ${esc(q.group.title)}` : ''}</h4>${groupPassageMarkup(q.group, false)}</section>`;
+    }
+    lastGroupId = q.group?.id;
+    return `${passageBlock}<section class="paper-question">
     <h4>Câu ${index + 1}</h4>${questionBody(q, false)}
     <ol type="A">${q.options.map((option, choice) =>
     `<li>${questionProse(q, option)}${content === 'solutions' && choice === q.answer ? ' <strong>(Đáp án đúng)</strong>' : ''}</li>`).join('')}</ol>
     ${content === 'solutions' && q.explanation.trim() ? `<p class="paper-explanation"><strong>Giải thích:</strong> ${questionProse(q, q.explanation)}</p>` : ''}
-    </section>`).join('');
+    </section>`;
+  }).join('');
 }
 
 function paperPreview(draft: Attempt) {
@@ -1499,7 +1727,7 @@ function showImageViewerDialog(params: {
   let originY = 0;
 
   function applyTransform(smooth = false) {
-    img.style.transition = smooth ? 'transform 180ms cubic-bezier(.22, 1, .36, 1)' : 'none';
+    img.style.transition = smooth ? 'transform 0.5s cubic-bezier(.22, 1, .36, 1)' : 'none';
     img.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${zoom.toFixed(3)}) rotate(${rot}deg)`;
     zoomResetBtn.textContent = `${Math.round(zoom * 100)}%`;
     viewport.classList.toggle('is-zoomed', zoom > 1.01);
@@ -1648,7 +1876,7 @@ function mindmapViewerDialog(docId: string) {
     mindmapEditorDialog(doc.id);
     return;
   }
-  showDialog(`Sơ đồ tổng hợp · ${esc(doc.title)}`, `<div id="mindmap-root" class="mm-container"></div><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Đóng', 'primary'), true);
+  showDialog(`Sơ đồ tổng hợp · ${esc(doc.title)}`, `<div id="mindmap-root" class="mm-container"></div><div id="modal-error" role="alert"></div>`, '', true);
   document.querySelector('dialog.modal')?.classList.add('mindmap-dialog');
   const host = document.querySelector<HTMLElement>('#mindmap-root')!;
   activeMindMap = mountMindMapViewer({
@@ -1801,6 +2029,159 @@ function renderDupCompareColumn(label: string, q: Question, bankIndex: number, i
   </section>`;
 }
 
+interface DomToken {
+  node: Text;
+  start: number;
+  end: number;
+  key: string;
+}
+
+function collectDomTokens(containers: Element[]): DomToken[] {
+  const tokens: DomToken[] = [];
+  const re = /[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu;
+  for (const el of containers) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let cur: Node | null;
+    while ((cur = walker.nextNode())) {
+      const textNode = cur as Text;
+      const text = textNode.nodeValue ?? '';
+      if (!text.trim()) continue;
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) {
+        tokens.push({
+          node: textNode,
+          start: m.index,
+          end: m.index + m[0].length,
+          key: m[0].normalize('NFC').toLocaleLowerCase('vi'),
+        });
+      }
+    }
+  }
+  return tokens;
+}
+
+function lcsMatchedIndices(a: string[], b: string[]): { matchedA: Set<number>; matchedB: Set<number> } {
+  const m = a.length;
+  const n = b.length;
+  const matchedA = new Set<number>();
+  const matchedB = new Set<number>();
+  if (!m || !n) return { matchedA, matchedB };
+  // Guard memory for extremely long texts: fallback to bag-of-words matching
+  if (m * n > 250000) {
+    const countsB = new Map<string, number>();
+    for (const k of b) countsB.set(k, (countsB.get(k) ?? 0) + 1);
+    const used = new Map<string, number>();
+    for (let i = 0; i < m; i++) {
+      const c = countsB.get(a[i]) ?? 0;
+      const u = used.get(a[i]) ?? 0;
+      if (u < c) { matchedA.add(i); used.set(a[i], u + 1); }
+    }
+    const countsA = new Map<string, number>();
+    for (const k of a) countsA.set(k, (countsA.get(k) ?? 0) + 1);
+    used.clear();
+    for (let j = 0; j < n; j++) {
+      const c = countsA.get(b[j]) ?? 0;
+      const u = used.get(b[j]) ?? 0;
+      if (u < c) { matchedB.add(j); used.set(b[j], u + 1); }
+    }
+    return { matchedA, matchedB };
+  }
+  const dp = new Uint16Array((m + 1) * (n + 1));
+  const stride = n + 1;
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i] === b[j]) dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
+      else dp[i * stride + j] = Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+    }
+  }
+  let i = 0, j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      matchedA.add(i);
+      matchedB.add(j);
+      i++; j++;
+    } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return { matchedA, matchedB };
+}
+
+function wrapDomTokens(tokens: DomToken[], matched: Set<number>) {
+  const byNode = new Map<Text, Array<{ start: number; end: number; same: boolean }>>();
+  tokens.forEach((tok, idx) => {
+    let list = byNode.get(tok.node);
+    if (!list) { list = []; byNode.set(tok.node, list); }
+    list.push({ start: tok.start, end: tok.end, same: matched.has(idx) });
+  });
+  for (const [textNode, ranges] of byNode.entries()) {
+    const parent = textNode.parentNode;
+    if (!parent) continue;
+    const raw = textNode.nodeValue ?? '';
+    // Merge adjacent ranges with identical same/diff state (bridging pure whitespace between them)
+    const merged: Array<{ start: number; end: number; same: boolean }> = [];
+    for (const r of ranges) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.same === r.same && /^\s*$/.test(raw.slice(prev.end, r.start))) {
+        prev.end = r.end;
+      } else {
+        merged.push({ ...r });
+      }
+    }
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    for (const r of merged) {
+      if (r.start > pos) frag.appendChild(document.createTextNode(raw.slice(pos, r.start)));
+      const span = document.createElement('span');
+      span.className = r.same ? 'dup-hl-same' : 'dup-hl-diff';
+      span.textContent = raw.slice(r.start, r.end);
+      frag.appendChild(span);
+      pos = r.end;
+    }
+    if (pos < raw.length) frag.appendChild(document.createTextNode(raw.slice(pos)));
+    parent.replaceChild(frag, textNode);
+  }
+}
+
+function annotateDupComparison(dialog: Element) {
+  const cols = dialog.querySelectorAll<HTMLElement>('.dup-col');
+  if (cols.length < 2) return;
+  const [leftCol, rightCol] = [cols[0], cols[1]];
+
+  const stemSelectors = '.question-text, .embedded-code, .code-block';
+  const leftStemTokens = collectDomTokens([...leftCol.querySelectorAll(stemSelectors)]);
+  const rightStemTokens = collectDomTokens([...rightCol.querySelectorAll(stemSelectors)]);
+  const stemMatch = lcsMatchedIndices(leftStemTokens.map(t => t.key), rightStemTokens.map(t => t.key));
+  wrapDomTokens(leftStemTokens, stemMatch.matchedA);
+  wrapDomTokens(rightStemTokens, stemMatch.matchedB);
+
+  const leftExpTokens = collectDomTokens([...leftCol.querySelectorAll('.dup-exp .prose')]);
+  const rightExpTokens = collectDomTokens([...rightCol.querySelectorAll('.dup-exp .prose')]);
+  if (leftExpTokens.length && rightExpTokens.length) {
+    const expMatch = lcsMatchedIndices(leftExpTokens.map(t => t.key), rightExpTokens.map(t => t.key));
+    wrapDomTokens(leftExpTokens, expMatch.matchedA);
+    wrapDomTokens(rightExpTokens, expMatch.matchedB);
+  }
+
+  const normOpt = (el: Element) => (el.querySelector('.prose')?.textContent ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi');
+  const leftOpts = [...leftCol.querySelectorAll<HTMLElement>('.dup-opt')];
+  const rightOpts = [...rightCol.querySelectorAll<HTMLElement>('.dup-opt')];
+  const rightSet = new Set(rightOpts.map(normOpt));
+  const leftSet = new Set(leftOpts.map(normOpt));
+  const markOpt = (el: HTMLElement, isSame: boolean) => {
+    el.classList.add(isSame ? 'dup-opt-same' : 'dup-opt-diff');
+    const tag = document.createElement('span');
+    tag.className = `dup-opt-hl-badge ${isSame ? 'same' : 'diff'}`;
+    tag.textContent = isSame ? 'Trùng' : 'Khác';
+    el.appendChild(tag);
+  };
+  leftOpts.forEach(el => markOpt(el, rightSet.has(normOpt(el))));
+  rightOpts.forEach(el => markOpt(el, leftSet.has(normOpt(el))));
+}
+
 function showDupCompareDialog() {
   if (!dupCompare || !dupCompare.pairs.length) {
     closeDialog();
@@ -1817,14 +2198,19 @@ function showDupCompareDialog() {
     ? '<span class="badge soft dup-badge-exact">Trùng hoàn toàn (100%)</span>'
     : `<span class="badge soft dup-badge-sim">Tương đồng ${Math.round(pair.score * 100)}%</span>`;
 
-  const body = `<div class="dup-ws-shell">
+  const body = `<div class="dup-ws-shell${dupHighlightOn ? ' dup-hl-on' : ''}">
     <div class="doc-ws-topbar">
       <div class="doc-ws-meta-inline">
         <strong>Cặp ${dupCompare.index + 1} / ${dupCompare.pairs.length}</strong>
         ${matchBadge}
         <span class="meta">· Môn: ${esc(subject.name)}</span>
+        <span class="dup-hl-legend" aria-hidden="${!dupHighlightOn}">
+          <span class="dup-hl-chip same">Trùng nhau</span>
+          <span class="dup-hl-chip diff">Khác nhau</span>
+        </span>
       </div>
       <div class="doc-ws-controls">
+        <button type="button" class="doc-tool-btn dup-hl-btn${dupHighlightOn ? ' active' : ''}" data-action="dup-toggle-highlight" aria-pressed="${dupHighlightOn}" title="Tô màu những phần trùng và khác nhau giữa 2 câu">Tô phần trùng</button>
         ${dupCompare.pairs.length > 1 ? `
           <button type="button" class="doc-tool-btn" data-action="dup-prev" ${dupCompare.index === 0 ? 'disabled' : ''}>‹ Cặp trước</button>
           <button type="button" class="doc-tool-btn" data-action="dup-next" ${dupCompare.index >= dupCompare.pairs.length - 1 ? 'disabled' : ''}>Cặp sau ›</button>` : ''}
@@ -1863,6 +2249,47 @@ function showDupCompareDialog() {
   const dialog = document.querySelector('dialog.modal');
   dialog?.classList.add('doc-dialog', 'dup-compare-dialog');
   if (wasFull) dialog?.classList.add('is-fullscreen');
+  if (dialog) annotateDupComparison(dialog);
+}
+
+function paletteButtonMarkup(a: Attempt, i: number, currentIndex: number, review: boolean): string {
+  const isAnswered = a.answers[i] !== null;
+  const stateClass = review || a.mode === 'practice'
+    ? !isAnswered ? 'blank' : a.answers[i] === a.questions[i].answer ? 'correct' : 'incorrect'
+    : '';
+  const statusLabel = isAnswered
+    ? (review || a.mode === 'practice' ? (a.answers[i] === a.questions[i].answer ? ', trả lời đúng' : ', trả lời sai') : ', đã trả lời')
+    : ', chưa trả lời';
+  return `<button data-action="jump" data-index="${i}" class="palette-item ${isAnswered ? 'answered' : ''} ${stateClass} ${i === currentIndex ? 'current' : ''}" aria-label="Câu ${i + 1}${statusLabel}${a.flags[i] ? ', đã đánh dấu' : ''}" ${i === currentIndex ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}</button>`;
+}
+
+function renderPaletteMarkup(a: Attempt, visible: number[], currentIndex: number, review: boolean): string {
+  if (!visible.length) return '<p class="hint">Không có câu trong bộ lọc này.</p>';
+  const hasGroups = visible.some(i => a.questions[i].group?.id);
+  if (!hasGroups) {
+    return visible.map(i => paletteButtonMarkup(a, i, currentIndex, review)).join('');
+  }
+  const blocks: string[] = [];
+  let cursor = 0;
+  while (cursor < visible.length) {
+    const i = visible[cursor];
+    const gid = a.questions[i].group?.id;
+    if (!gid) {
+      blocks.push(paletteButtonMarkup(a, i, currentIndex, review));
+      cursor++;
+      continue;
+    }
+    const run: number[] = [];
+    while (cursor < visible.length && a.questions[visible[cursor]].group?.id === gid) {
+      run.push(visible[cursor]);
+      cursor++;
+    }
+    const g = a.questions[run[0]].group!;
+    const activeCluster = run.includes(currentIndex) ? ' is-active' : '';
+    const label = g.title ? esc(g.title) : `Nhóm ${formatQuestionRange(run)}`;
+    blocks.push(`<div class="palette-group-cluster${activeCluster}" title="${label}"><div class="palette-group-label">${formatQuestionRange(run)}${g.title ? ` · ${esc(g.title)}` : ''}</div><div class="palette-group-items">${run.map(idx => paletteButtonMarkup(a, idx, currentIndex, review)).join('')}</div></div>`);
+  }
+  return blocks.join('');
 }
 
 function examView(review: boolean): string {
@@ -1875,9 +2302,29 @@ function examView(review: boolean): string {
   const feedback = review || (a.mode === 'practice' && answered);
   const correct = a.answers[index] === q.answer;
   const visible = a.questions.map((_, i) => i).filter(i => questionFilter === 'all' || (questionFilter === 'blank' && a.answers[i] === null) || (questionFilter === 'flagged' && a.flags[i]) || (questionFilter === 'wrong' && a.answers[i] !== null && a.answers[i] !== a.questions[i].answer));
-  return `<div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject" title="${esc(a.subject)}">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<span class="meta">${date(a.submittedAt!)}</span>` : `<div class="timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>`}</div>
-    ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div>${s.wrong || s.blank ? button('retry-attempt', s.wrong ? 'Luyện lại câu sai' : 'Luyện lại câu bỏ trống', 'secondary', `data-id="${esc(a.id)}"`) : ''}</section>` : ''}
-    <div class="exam-layout"><section class="panel question-panel"><div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${button('check-question-duplicate', 'Trùng lặp', 'flag-button', 'title="Kiểm tra & so sánh câu trùng lặp trong ngân hàng"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
+
+  const group = q.group;
+  const groupIndices = group ? groupIndicesInAttempt(a, group.id) : [];
+  const groupPos = group ? groupIndices.indexOf(index) : -1;
+  const groupRangeLabel = group ? formatQuestionRange(groupIndices) : '';
+  const groupSubNav = group && groupIndices.length > 1
+    ? `<div class="group-subnav" role="tablist" aria-label="Các câu hỏi trong nhóm">${groupIndices.map((gi, pos) => {
+      const subAnswered = a.answers[gi] !== null;
+      const subState = review || a.mode === 'practice'
+        ? !subAnswered ? '' : a.answers[gi] === a.questions[gi].answer ? 'correct' : 'incorrect'
+        : subAnswered ? 'answered' : '';
+      return `<button type="button" class="group-subnav-pill ${subState}${gi === index ? ' current' : ''}" data-action="jump" data-index="${gi}" aria-current="${gi === index ? 'true' : 'false'}">Câu ${gi + 1}<span class="group-subnav-pos">(${pos + 1}/${groupIndices.length})</span>${a.flags[gi] ? '<span class="group-subnav-flag" aria-hidden="true">⚑</span>' : ''}</button>`;
+    }).join('')}</div>`
+    : '';
+
+  const paletteEdgeTab = `<button type="button" class="exam-edge-tab exam-edge-right${paletteCollapsed ? '' : ' is-open'}" data-action="toggle-palette" title="${paletteCollapsed ? `Hiện tiến độ làm bài (${s.answered}/${a.questions.length})` : 'Thu gọn tiến độ làm bài'}" aria-label="${paletteCollapsed ? 'Hiện tiến độ làm bài' : 'Thu gọn tiến độ làm bài'}" aria-expanded="${!paletteCollapsed}">${icon('chevronLeft')}</button>`;
+
+  const passageToggleBtn = group
+    ? `<button type="button" class="passage-toggle-btn" data-action="toggle-passage" title="${passageCollapsed ? `Hiện đề bài chung (${esc(groupRangeLabel)})` : 'Thu gọn đề bài chung'}" aria-label="${passageCollapsed ? 'Hiện đề bài chung' : 'Thu gọn đề bài chung'}" aria-expanded="${!passageCollapsed}"><span class="pt-icon pt-icon-open">${icon('tocList')}</span><span class="pt-icon pt-icon-close">${icon('chevronLeft')}</span></button>`
+    : '';
+
+  const questionInnerHtml = `<div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${group ? `<span class="tag tag-group">Nhóm · ${groupPos + 1}/${groupIndices.length}</span>` : ''}${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${button('check-question-duplicate', 'Trùng lặp', 'flag-button', 'title="Kiểm tra & so sánh câu trùng lặp trong ngân hàng"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
+    ${groupSubNav}
     ${questionBody({ ...q, dynamic: undefined })}
     <div class="answer-list" role="group" aria-label="Các đáp án">${q.options.map((option, i) => {
     const chosen = a.answers[index] === i;
@@ -1885,9 +2332,34 @@ function examView(review: boolean): string {
     return `<button id="answer-${i}" class="answer ${state}" data-action="answer" data-index="${i}" aria-pressed="${chosen}" ${review || (a.mode === 'practice' && answered) ? 'disabled' : ''}><span class="answer-letter">${String.fromCharCode(65 + i)}</span><span class="answer-text prose">${questionProse(q, option)}</span>${feedback && i === q.answer ? `<span class="answer-state">${icon('check')}<span>Đúng</span></span>` : feedback && chosen ? `<span class="answer-state">${icon('close')}<span>Đã chọn</span></span>` : chosen ? `<span class="answer-state">${icon('check')}</span>` : ''}</button>`;
   }).join('')}</div>
     ${feedback ? `<div class="explanation ${correct ? 'success' : 'neutral'}"><strong>${correct ? 'Bạn đã trả lời đúng' : answered ? 'Đáp án đúng là ' + String.fromCharCode(65 + q.answer) : 'Bạn đã bỏ trống câu này'}</strong><div class="prose">${questionProse(q, q.explanation, true)}</div></div>` : ''}
-    <div class="question-footer">${button('previous', 'Câu trước', 'secondary', index === 0 ? 'disabled' : '')}<span class="hint keyboard-hint">Phím 1–9 chọn đáp án · ← → chuyển câu</span>${button('next', 'Câu tiếp', 'primary', index === a.questions.length - 1 ? 'disabled' : '')}</div>${!review ? `<div class="mobile-submit">${button('submit', 'Nộp bài', 'secondary full')}<p class="save-status">${icon('check')} Đã lưu · ${s.answered}/${a.questions.length} câu đã trả lời</p></div>` : ''}</section>
-    <aside class="panel palette-panel"><details class="palette-details"><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content"><div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${visible.map(i => `<button data-action="jump" data-index="${i}" class="palette-item ${a.answers[i] !== null ? 'answered' : ''} ${review || a.mode === 'practice' ? a.answers[i] === null ? 'blank' : a.answers[i] === a.questions[i].answer ? 'correct' : 'incorrect' : ''} ${i === index ? 'current' : ''}" aria-label="Câu ${i + 1}${a.answers[i] !== null ? (review || a.mode === 'practice' ? (a.answers[i] === a.questions[i].answer ? ', trả lời đúng' : ', trả lời sai') : ', đã trả lời') : ', chưa trả lời'}${a.flags[i] ? ', đã đánh dấu' : ''}" ${i === index ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}</button>`).join('') || '<p class="hint">Không có câu trong bộ lọc này.</p>'}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
-    ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('home', 'Về trang chủ', 'primary full')}${reviewReturn === 'history' ? button('go-history', reviewBackLabel(), 'secondary full') : ''}</div>`}</div></details></aside></div>`;
+    <div class="question-footer">${button('previous', 'Câu trước', 'secondary', index === 0 ? 'disabled' : '')}<span class="hint keyboard-hint">Phím 1–9 chọn đáp án · ← → chuyển câu</span>${button('next', 'Câu tiếp', 'primary', index === a.questions.length - 1 ? 'disabled' : '')}</div>${!review ? `<div class="mobile-submit">${button('submit', 'Nộp bài', 'secondary full')}<p class="save-status">${icon('check')} Đã lưu · ${s.answered}/${a.questions.length} câu đã trả lời</p></div>` : ''}`;
+
+  const mainContentHtml = group
+    ? `<div class="panel exam-split-card${passageCollapsed ? ' is-collapsed' : ''}" style="--passage-col:${passageRatio}%">
+        ${passageToggleBtn}
+        <aside class="passage-pane" aria-label="Mô tả đề bài chung" aria-hidden="${passageCollapsed}">
+          <div class="passage-pane-inner">
+            <div class="passage-header">
+              <div class="passage-header-top">
+                <span class="passage-kicker">${icon('bank')}<span>ĐỀ BÀI CHUNG · ${groupRangeLabel}</span></span>
+              </div>
+              ${group.title ? `<h2 class="passage-title">${esc(group.title)}</h2>` : ''}
+            </div>
+            <div class="passage-scroll" data-group-id="${esc(group.id)}">
+              ${groupPassageMarkup(group, true)}
+            </div>
+          </div>
+        </aside>
+        <div class="passage-resizer" role="separator" aria-orientation="vertical" aria-label="Kéo để chỉnh chiều ngang đề bài chung" title="Kéo để chỉnh chiều ngang · Nhấp đúp để đặt lại"></div>
+        <section class="question-pane question-panel">${questionInnerHtml}</section>
+      </div>`
+    : `<section class="panel question-panel">${questionInnerHtml}</section>`;
+
+  return `${paletteEdgeTab}<div class="exam-workspace${paletteCollapsed ? '' : ' palette-open'}"><div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject" title="${esc(a.subject)}">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<div class="exam-topline-right"><span class="meta">${date(a.submittedAt!)}</span></div>` : ''}</div>
+    ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div>${s.wrong || s.blank ? button('retry-attempt', s.wrong ? 'Luyện lại câu sai' : 'Luyện lại câu bỏ trống', 'secondary', `data-id="${esc(a.id)}"`) : ''}</section>` : ''}
+    <div class="exam-layout${group ? ' has-group' : ''}">${mainContentHtml}</div></div>
+    <aside class="panel palette-panel palette-drawer${paletteCollapsed ? ' is-collapsed' : ''}" aria-hidden="${paletteCollapsed}"><details class="palette-details" open><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content"><div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${renderPaletteMarkup(a, visible, index, review)}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
+    ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('home', 'Về trang chủ', 'primary full')}${reviewReturn === 'history' ? button('go-history', reviewBackLabel(), 'secondary full') : ''}</div>`}</div></details></aside>`;
 }
 
 function showDialog(title: string, body: string, footer = '', wide = false) {
@@ -2372,6 +2844,14 @@ function storageSettings(): string {
     <p class="hint">File SQLite · exam-studio.sqlite3</p>`;
 }
 
+function helpTipButton(id: string, label: string): string {
+  return `<button type="button" class="help-tip-btn" data-action="toggle-help-tip" data-target="${id}" aria-expanded="false" aria-label="${esc(label)}" title="Xem ghi chú">?</button>`;
+}
+
+function helpTipDrawer(id: string, content: string): string {
+  return `<div class="help-tip-drawer" id="${id}" aria-hidden="true"><div class="help-tip-inner"><p class="help-tip-text">${content}</p></div></div>`;
+}
+
 function fontSettingsSection(): string {
   const customFonts = data.preferences?.customFonts ?? [];
   const activeFont = data.preferences?.fontFamily ?? preference('font-family', DEFAULT_FONT_FAMILY);
@@ -2389,27 +2869,74 @@ function fontSettingsSection(): string {
       </li>`).join('')}</ul>`
     : '';
   return `<section class="settings-section">
-    <h3>Phông chữ</h3>
-    <label>Phông chữ mặc định
-      <select id="font-family-select">
-        ${options.map(f => `<option value="${esc(f.family)}"${selected(f.family.toLowerCase(), activeFont.toLowerCase())}>${esc(f.name)}</option>`).join('')}
-      </select>
-    </label>
+    <div class="settings-head-row"><h3>Phông chữ</h3>${helpTipButton('tip-font', 'Ghi chú về phông chữ')}</div>
+    ${helpTipDrawer('tip-font', 'Phông chữ mặc định và các font bạn thêm được lưu cục bộ và giữ nguyên qua các bản cập nhật.')}
+    <select id="font-family-select" aria-label="Phông chữ mặc định">
+      ${options.map(f => `<option value="${esc(f.family)}"${selected(f.family.toLowerCase(), activeFont.toLowerCase())}>${esc(f.name)}</option>`).join('')}
+    </select>
     <div class="font-preview-box">
-      <span>Xem trước: </span><strong>Trong chuỗi ký tự, tiếng Việt có dấu ă â đ ê ô ơ ư — 1234567890.</strong>
+      <span>Xem trước: </span><strong>Tiếng Việt ă â đ ê ô ơ ư — 1234567890.</strong>
     </div>
     <div class="font-add-row form-row">
-      <input id="custom-font-name" placeholder="Nhập tên font đã cài trên máy (vd: Be Vietnam Pro, Calibri)" maxlength="60">
-      ${button('add-system-font', 'Thêm font')}
-      ${button('upload-custom-font', `${icon('upload')} Tải file font`)}
+      <input id="custom-font-name" placeholder="Tên font trên máy (vd: Be Vietnam Pro)" maxlength="60">
+      ${button('add-system-font', 'Thêm')}
+      ${button('upload-custom-font', `${icon('upload')} Tải file`)}
     </div>
     ${customList}
-    <p class="hint">Phông chữ mặc định và các font bạn thêm được lưu trong dữ liệu cục bộ và giữ nguyên qua các bản cập nhật ứng dụng.</p>
   </section>`;
 }
 
 function preferencesDialog() {
-  showDialog('Cài đặt và dữ liệu', `<section class="settings-section"><h3>Giao diện</h3><label>Chế độ hiển thị<select id="theme-select"><option value="system"${selected('system', (data.preferences?.theme ?? preference('theme', 'light')))}>Theo hệ thống</option><option value="light"${selected('light', (data.preferences?.theme ?? preference('theme', 'light')))}>Sáng</option><option value="dark"${selected('dark', (data.preferences?.theme ?? preference('theme', 'light')))}>Tối</option></select></label></section>${fontSettingsSection()}<section class="settings-section"><h3>Làm bài và xác nhận</h3><label class="switch-row"><span>Nhớ thời gian cho lần sau</span><input id="remember-duration" type="checkbox"${checked(rememberDuration)}></label><label class="switch-row form-row"><span>Hỏi lại trước khi xóa câu hỏi</span><input id="confirm-question-delete" type="checkbox"${checked(data.preferences?.confirmQuestionDelete !== false)}></label></section><section class="settings-section"><h3>Sao lưu dữ liệu</h3><p>Ngân hàng câu hỏi, lịch sử và bài đang làm được lưu ${dataLocation}. Xuất bản sao lưu để chuyển máy hoặc chuyển sang bản desktop.</p><div class="settings-actions">${button('backup', `${icon('download')} Xuất bản sao lưu`)}${button('restore', `${icon('upload')} Khôi phục từ file`)}</div><p class="hint">Khôi phục sẽ thay toàn bộ dữ liệu hiện tại. Hãy xuất bản sao lưu trước khi tiếp tục.</p></section><section class="settings-section"><h3>Lưu trữ</h3><p>${data.subjects.length} môn học · ${data.subjects.reduce((n, s) => n + s.questions.length, 0)} câu hỏi · ${data.history.length} lượt làm</p>${storageSettings()}</section>${updateSettingsPanel()}<p class="hint">Exam Studio v${appVersion} · ${desktop ? 'SQLite' : 'IndexedDB'}</p><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hoàn tất', 'primary'));
+  const scale = currentUiScale();
+  const activeTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  showDialog('Cài đặt và dữ liệu', `<div class="settings-grid">
+    <div class="settings-col">
+      <section class="settings-section">
+        <div class="settings-head-row"><h3>Giao diện</h3>${helpTipButton('tip-appearance', 'Ghi chú về giao diện và tỷ lệ hiển thị')}</div>
+        ${helpTipDrawer('tip-appearance', 'Phím tắt phóng to/thu nhỏ toàn ứng dụng: <code>Ctrl +</code> phóng to · <code>Ctrl −</code> thu nhỏ · <code>Ctrl 0</code> đặt lại 100%.')}
+        <div class="setting-inline-row">
+          <span class="setting-inline-label">Chế độ hiển thị</span>
+          <div class="theme-icon-group" role="group" aria-label="Chế độ hiển thị">
+            <button type="button" class="theme-icon-btn${activeTheme === 'light' ? ' active' : ''}" data-action="set-theme" data-value="light" aria-pressed="${activeTheme === 'light'}" title="Chế độ Sáng" aria-label="Chế độ Sáng">${icon('sun')}</button>
+            <button type="button" class="theme-icon-btn${activeTheme === 'dark' ? ' active' : ''}" data-action="set-theme" data-value="dark" aria-pressed="${activeTheme === 'dark'}" title="Chế độ Tối" aria-label="Chế độ Tối">${icon('moon')}</button>
+          </div>
+        </div>
+        <div class="setting-inline-row form-row">
+          <span class="setting-inline-label">Tỷ lệ hiển thị</span>
+          <div class="edge-zoom-pill" role="group" aria-label="Tỷ lệ hiển thị">
+            <span id="ui-scale-value" class="edge-zoom-val">${scale}%</span>
+            <div class="edge-zoom-actions">
+              <button type="button" class="edge-zoom-btn" data-action="ui-scale-down" title="Thu nhỏ (Ctrl −)" aria-label="Thu nhỏ">−</button>
+              <button type="button" class="edge-zoom-btn" data-action="ui-scale-up" title="Phóng to (Ctrl +)" aria-label="Phóng to">+</button>
+              <button type="button" class="edge-zoom-reset" data-action="ui-scale-reset" title="Đặt lại 100% (Ctrl 0)">Reset</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      ${fontSettingsSection()}
+    </div>
+    <div class="settings-col">
+      <section class="settings-section">
+        <h3>Làm bài và xác nhận</h3>
+        <label class="switch-row"><span>Nhớ thời gian cho lần sau</span><input id="remember-duration" type="checkbox"${checked(rememberDuration)}></label>
+        <label class="switch-row form-row"><span>Hỏi lại trước khi xóa câu hỏi</span><input id="confirm-question-delete" type="checkbox"${checked(data.preferences?.confirmQuestionDelete !== false)}></label>
+      </section>
+      <section class="settings-section">
+        <div class="settings-head-row"><h3>Sao lưu dữ liệu</h3>${helpTipButton('tip-backup', 'Ghi chú về sao lưu dữ liệu')}</div>
+        ${helpTipDrawer('tip-backup', `Ngân hàng câu hỏi, lịch sử và bài đang làm được lưu ${esc(dataLocation)}. Xuất bản sao lưu để chuyển máy; khôi phục sẽ thay toàn bộ dữ liệu hiện tại.`)}
+        <div class="settings-actions">${button('backup', `${icon('download')} Xuất bản sao lưu`)}${button('restore', `${icon('upload')} Khôi phục từ file`)}</div>
+      </section>
+      <section class="settings-section">
+        <div class="settings-head-row"><h3>Lưu trữ</h3>${helpTipButton('tip-storage', 'Ghi chú về lưu trữ')}</div>
+        ${helpTipDrawer('tip-storage', desktop ? 'Dữ liệu lưu cục bộ trên máy bằng SQLite và có thể đổi thư mục lưu trữ bất cứ lúc nào.' : 'Dữ liệu của bản web lưu trong IndexedDB của trình duyệt và có thể bị xóa khi dọn bộ nhớ trình duyệt.')}
+        <p class="settings-stat-line">${data.subjects.length} môn học · ${data.subjects.reduce((n, s) => n + s.questions.length, 0)} câu hỏi · ${data.history.length} lượt làm</p>
+        ${storageSettings()}
+      </section>
+      ${updateSettingsPanel()}
+      <p class="hint settings-version">Exam Studio v${appVersion} · ${desktop ? 'SQLite' : 'IndexedDB'}</p>
+    </div>
+  </div><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hoàn tất', 'primary'), true);
+  document.querySelector('dialog.modal')?.classList.add('preferences-dialog');
 }
 
 function questionEditor(id?: string) {
@@ -2470,8 +2997,109 @@ function editorQuestion(): Question {
     answer: Number(document.querySelector<HTMLInputElement>('input[name="question-answer"]:checked')?.value),
     contentVersion: 2,
     dynamic: vars.length ? { vars } : undefined,
+    ...(editingQuestion?.original?.group ? { group: structuredClone(editingQuestion.original.group) } : {}),
   }]);
   return question;
+}
+
+function renderGroupSubCard(index: number, sub?: Partial<Question>): string {
+  const opts = sub?.options?.length ? sub.options : ['', '', '', ''];
+  const ans = sub?.answer ?? 0;
+  const diff = sub?.difficulty ?? 'medium';
+  const qText = sub?.contentVersion === 2 ? plainTextFromHtml(sub.question ?? '') : (sub?.question ?? '');
+  const expText = sub?.contentVersion === 2 ? plainTextFromHtml(sub.explanation ?? '') : (sub?.explanation ?? '');
+  return `<div class="group-sub-card" data-sub-index="${index}" data-sub-id="${esc(sub?.id ?? '')}">
+    <div class="group-sub-head">
+      <strong>Câu con ${index + 1}</strong>
+      <div class="group-sub-head-right">
+        <select class="group-sub-diff" aria-label="Độ khó câu con ${index + 1}">${Object.entries(difficultyNames).map(([key, name]) => `<option value="${key}"${selected(key, diff)}>${name}</option>`).join('')}</select>
+        ${button('group-remove-sub', icon('trash'), 'icon-button danger', `title="Xóa câu con" aria-label="Xóa câu con ${index + 1}"`)}
+      </div>
+    </div>
+    <label class="form-row">Nội dung câu hỏi<textarea class="group-sub-question" rows="2" placeholder="Nhập câu hỏi con...">${esc(qText)}</textarea></label>
+    <div class="group-sub-options">${opts.map((opt, oi) => {
+    const optText = sub?.contentVersion === 2 ? plainTextFromHtml(opt) : opt;
+    return `<label class="group-sub-opt"><input type="radio" name="group-sub-ans-${index}" value="${oi}"${checked(oi === ans)} aria-label="Đáp án đúng ${String.fromCharCode(65 + oi)}"><span class="editor-option-letter">${String.fromCharCode(65 + oi)}</span><input type="text" class="group-sub-opt-input" value="${esc(optText)}" placeholder="Đáp án ${String.fromCharCode(65 + oi)}"></label>`;
+  }).join('')}</div>
+    <label class="form-row">Giải thích<textarea class="group-sub-explanation" rows="2" placeholder="Giải thích đáp án (tùy chọn)">${esc(expText)}</textarea></label>
+  </div>`;
+}
+
+function reindexGroupSubCards() {
+  const cards = [...document.querySelectorAll<HTMLElement>('#group-sub-list .group-sub-card')];
+  cards.forEach((card, idx) => {
+    card.dataset.subIndex = String(idx);
+    const title = card.querySelector('.group-sub-head strong');
+    if (title) title.textContent = `Câu con ${idx + 1}`;
+    card.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach(r => { r.name = `group-sub-ans-${idx}`; });
+  });
+}
+
+function groupEditor(groupId?: string) {
+  const subject = currentSubject();
+  if (!subject) throw new Error('Hãy chọn môn học.');
+  const members = groupId
+    ? subject.questions.filter(q => q.group?.id === groupId).sort((a, b) => (a.group?.order ?? 0) - (b.group?.order ?? 0))
+    : [];
+  if (groupId && !members.length) throw new Error('Không tìm thấy nhóm câu hỏi.');
+  const existingGroup = members[0]?.group;
+  const passageText = existingGroup?.contentVersion === 2
+    ? plainTextFromHtml(existingGroup.passage)
+    : (existingGroup?.passage ?? '');
+  editingGroup = {
+    subjectId,
+    groupId: groupId ?? null,
+    originalIds: members.map(m => m.id),
+  };
+  const initialSubs: Partial<Question>[] = members.length ? members : [{}, {}];
+  showDialog(groupId ? 'Sửa nhóm câu hỏi' : 'Thêm nhóm câu hỏi (Đề lớn + nhiều câu con)', `<div id="group-editor" class="group-editor-form">
+    <div class="import-target">
+      <label>Tiêu đề nhóm (tùy chọn)<input id="group-title" value="${esc(existingGroup?.title ?? '')}" placeholder="VD: Bài 1 — Static vs Dynamic Scoping" maxlength="160"></label>
+      <label>Chủ đề chung<input id="group-topic" value="${esc(members[0]?.topic ?? '')}" placeholder="VD: Scope & Binding" maxlength="160"></label>
+    </div>
+    <label class="form-row">Mô tả đề lớn (Passage / Ngữ cảnh chung)<textarea id="group-passage" rows="4" placeholder="Nhập mô tả đề bài, ngữ cảnh, văn phạm BNF, yêu cầu chung cho các câu con...">${esc(passageText)}</textarea></label>
+    <label class="form-row">Đoạn code chung (tùy chọn — tự động tô màu cú pháp)<textarea id="group-code" rows="5" spellcheck="false" placeholder="Dán đoạn code chung (C/C++, Python, Haskell, ANTLR...) nếu có">${esc(existingGroup?.code ?? '')}</textarea></label>
+    <label class="switch-row form-row"><span>Cho phép trộn thứ tự các câu con khi tạo đề</span><input id="group-shuffle-subs" type="checkbox"${checked(!!existingGroup?.shuffleSubQuestions)}></label>
+    <div class="group-subs-header">
+      <h3>Danh sách câu hỏi con</h3>
+      ${button('group-add-sub', `${icon('plus')} Thêm câu con`, 'secondary')}
+    </div>
+    <div id="group-sub-list" class="group-sub-list">${initialSubs.map((sub, i) => renderGroupSubCard(i, sub)).join('')}</div>
+    <div id="modal-error" role="alert"></div>
+  </div>`, button('close-dialog', 'Hủy') + button('save-group', 'Lưu nhóm câu hỏi', 'primary'), true);
+  document.querySelector('dialog.modal')?.classList.add('editor-dialog');
+}
+
+function collectGroupEditorQuestions(): Question[] {
+  const title = field('group-title').trim();
+  const topic = field('group-topic').trim() || 'Chủ đề chung';
+  const passage = field('group-passage').trim();
+  const code = field('group-code');
+  const shuffleSubQuestions = !!document.querySelector<HTMLInputElement>('#group-shuffle-subs')?.checked;
+  if (!passage) throw new Error('Vui lòng nhập mô tả đề lớn (passage) cho nhóm.');
+  const cards = [...document.querySelectorAll<HTMLElement>('#group-sub-list .group-sub-card')];
+  if (!cards.length) throw new Error('Nhóm cần có ít nhất một câu hỏi con.');
+  const gid = editingGroup?.groupId ?? crypto.randomUUID();
+  const rawQuestions = cards.map((card, idx) => {
+    const id = card.dataset.subId || crypto.randomUUID();
+    const difficulty = (card.querySelector<HTMLSelectElement>('.group-sub-diff')?.value ?? 'medium') as Question['difficulty'];
+    const question = card.querySelector<HTMLTextAreaElement>('.group-sub-question')?.value.trim() ?? '';
+    const options = [...card.querySelectorAll<HTMLInputElement>('.group-sub-opt-input')].map(el => el.value.trim());
+    const answer = Number(card.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value ?? 0);
+    const explanation = card.querySelector<HTMLTextAreaElement>('.group-sub-explanation')?.value.trim() || 'Chưa có giải thích trong tài liệu.';
+    return {
+      id, topic, difficulty, question, options, answer, explanation,
+      group: {
+        id: gid,
+        ...(title ? { title } : {}),
+        passage,
+        ...(code.trim() ? { code } : {}),
+        order: idx,
+        ...(shuffleSubQuestions ? { shuffleSubQuestions: true } : {}),
+      },
+    };
+  });
+  return normalizeQuestions(rawQuestions);
 }
 
 function ensurePreferences(draft: AppData) {
@@ -3053,6 +3681,73 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'preset-duration': settings.duration = Number(element.dataset.minutes); await saveDuration(); render(); break;
     case 'add-question': requireBank(); questionEditor(); break;
     case 'edit-question': requireBank(); questionEditor(id); break;
+    case 'add-group': requireBank(); groupEditor(); break;
+    case 'edit-group': requireBank(); groupEditor(id); break;
+    case 'group-add-sub': {
+      const list = document.querySelector<HTMLElement>('#group-sub-list');
+      if (!list) break;
+      const count = list.querySelectorAll('.group-sub-card').length;
+      if (count >= 15) throw new Error('Mỗi nhóm hỗ trợ tối đa 15 câu hỏi con.');
+      list.insertAdjacentHTML('beforeend', renderGroupSubCard(count));
+      list.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      break;
+    }
+    case 'group-remove-sub': {
+      const list = document.querySelector<HTMLElement>('#group-sub-list');
+      const card = element.closest('.group-sub-card');
+      if (!list || !card) break;
+      if (list.querySelectorAll('.group-sub-card').length <= 1) throw new Error('Nhóm cần giữ lại ít nhất 1 câu hỏi con.');
+      card.remove();
+      reindexGroupSubCards();
+      break;
+    }
+    case 'save-group': {
+      requireBank();
+      if (!editingGroup) return;
+      const { subjectId: target, groupId: existingGid } = editingGroup;
+      const built = collectGroupEditorQuestions();
+      await commit(draft => {
+        const subject = subjectById(draft, target);
+        if (existingGid) {
+          const oldById = new Map(subject.questions.filter(q => q.group?.id === existingGid).map(q => [q.id, q]));
+          const firstIdx = subject.questions.findIndex(q => q.group?.id === existingGid);
+          const preserved = built.map(q => {
+            const old = oldById.get(q.id);
+            return old?.storageKey ? { ...q, storageKey: old.storageKey } : q;
+          });
+          subject.questions = subject.questions.filter(q => q.group?.id !== existingGid);
+          if (firstIdx >= 0) subject.questions.splice(firstIdx, 0, ...preserved);
+          else subject.questions.push(...preserved);
+        } else {
+          subject.questions.push(...built);
+        }
+        subject.updatedAt = Date.now();
+      });
+      editingGroup = null; previews.clear(); closeDialog(); render();
+      notify(existingGid ? `Đã cập nhật nhóm (${built.length} câu).` : `Đã thêm nhóm câu hỏi (${built.length} câu).`);
+      break;
+    }
+    case 'delete-group': {
+      requireBank();
+      const subject = currentSubject();
+      const count = subject?.questions.filter(q => q.group?.id === id).length ?? 0;
+      if (!count) throw new Error('Không tìm thấy nhóm câu hỏi.');
+      confirmDialog('Xóa cả nhóm câu hỏi?', `Toàn bộ <strong>${count} câu hỏi con</strong> thuộc nhóm này sẽ bị xóa khỏi ngân hàng. Thao tác không thể hoàn tác.`, 'confirm-delete-group', `Xóa ${count} câu`, `data-id="${esc(id)}"`, true);
+      break;
+    }
+    case 'confirm-delete-group': {
+      requireBank();
+      await commit(draft => {
+        const subject = subjectById(draft, subjectId);
+        const before = subject.questions.length;
+        subject.questions = subject.questions.filter(q => q.group?.id !== id);
+        if (subject.questions.length === before) throw new Error('Nhóm câu hỏi đã bị xóa trước đó.');
+        subject.updatedAt = Date.now();
+      });
+      previews.clear(); closeDialog(); render();
+      notify('Đã xóa nhóm câu hỏi.');
+      break;
+    }
     case 'add-system-font': {
       const raw = field('custom-font-name');
       const name = sanitizeFontName(raw);
@@ -3067,6 +3762,7 @@ async function handleAction(action: string, element: HTMLElement) {
       });
       setPreference('font-family', item.family);
       applyTheme();
+    applyUiScale();
       preferencesDialog();
       notify(`Đã thêm và đặt “${name}” làm mặc định.`);
       break;
@@ -3093,6 +3789,7 @@ async function handleAction(action: string, element: HTMLElement) {
       });
       setPreference('font-family', item.family);
       applyTheme();
+    applyUiScale();
       preferencesDialog();
       notify(`Đã tải và đặt “${baseName}” làm mặc định.`);
       break;
@@ -3103,6 +3800,7 @@ async function handleAction(action: string, element: HTMLElement) {
       await commit(draft => { ensurePreferences(draft).fontFamily = family; });
       setPreference('font-family', family);
       applyTheme();
+    applyUiScale();
       preferencesDialog();
       notify(`Đã đặt “${family}” làm phông chữ mặc định.`);
       break;
@@ -3120,6 +3818,7 @@ async function handleAction(action: string, element: HTMLElement) {
       });
       setPreference('font-family', data.preferences?.fontFamily ?? DEFAULT_FONT_FAMILY);
       applyTheme();
+    applyUiScale();
       preferencesDialog();
       notify('Đã xóa phông chữ tùy chỉnh.');
       break;
@@ -3305,6 +4004,42 @@ async function handleAction(action: string, element: HTMLElement) {
       await activeChange(a => { if (a.mode === 'practice' && a.answers[current] !== null) return; a.answers[current] = answer; });
       render(); break;
     }
+    case 'toggle-passage': {
+      passageCollapsed = !passageCollapsed;
+      const split = root.querySelector<HTMLElement>('.exam-split-card');
+      const pane = split?.querySelector<HTMLElement>('.passage-pane');
+      const toggleBtn = split?.querySelector<HTMLButtonElement>('.passage-toggle-btn');
+      if (split && pane) {
+        split.classList.toggle('is-collapsed', passageCollapsed);
+        pane.setAttribute('aria-hidden', String(passageCollapsed));
+        if (toggleBtn) {
+          toggleBtn.setAttribute('aria-expanded', String(!passageCollapsed));
+          toggleBtn.setAttribute('aria-label', passageCollapsed ? 'Hiện đề bài chung' : 'Thu gọn đề bài chung');
+          toggleBtn.title = passageCollapsed ? 'Hiện đề bài chung' : 'Thu gọn đề bài chung';
+        }
+      } else {
+        render();
+      }
+      break;
+    }
+    case 'toggle-palette': {
+      paletteCollapsed = !paletteCollapsed;
+      const drawer = root.querySelector<HTMLElement>('.palette-drawer');
+      const workspace = root.querySelector<HTMLElement>('.exam-workspace');
+      const btn = root.querySelector<HTMLButtonElement>('.exam-edge-right');
+      if (drawer && workspace && btn) {
+        drawer.classList.toggle('is-collapsed', paletteCollapsed);
+        drawer.setAttribute('aria-hidden', String(paletteCollapsed));
+        workspace.classList.toggle('palette-open', !paletteCollapsed);
+        btn.classList.toggle('is-open', !paletteCollapsed);
+        btn.setAttribute('aria-expanded', String(!paletteCollapsed));
+        btn.setAttribute('aria-label', paletteCollapsed ? 'Hiện tiến độ làm bài' : 'Thu gọn tiến độ làm bài');
+        btn.title = paletteCollapsed ? 'Hiện tiến độ làm bài' : 'Thu gọn tiến độ làm bài';
+      } else {
+        render();
+      }
+      break;
+    }
     case 'flag': { const current = data.active?.current; if (current !== undefined) await activeChange(a => { a.flags[current] = !a.flags[current]; }); render(); break; }
     case 'open-dup-compare': {
       const subject = currentSubject();
@@ -3330,6 +4065,16 @@ async function handleAction(action: string, element: HTMLElement) {
       }
       dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
       showDupCompareDialog();
+      break;
+    }
+    case 'dup-toggle-highlight': {
+      dupHighlightOn = !dupHighlightOn;
+      const shell = document.querySelector<HTMLElement>('.dup-ws-shell');
+      const legend = shell?.querySelector<HTMLElement>('.dup-hl-legend');
+      shell?.classList.toggle('dup-hl-on', dupHighlightOn);
+      legend?.setAttribute('aria-hidden', String(!dupHighlightOn));
+      element.classList.toggle('active', dupHighlightOn);
+      element.setAttribute('aria-pressed', String(dupHighlightOn));
       break;
     }
     case 'dup-prev': if (dupCompare && dupCompare.index > 0) { dupCompare.index--; dupCompare.confirmSide = null; showDupCompareDialog(); } break;
@@ -3734,6 +4479,17 @@ async function handleAction(action: string, element: HTMLElement) {
       element.classList.toggle('is-open', open);
       break;
     }
+    case 'toggle-bank-group': {
+      const row = element.closest('.bank-group-row');
+      const drawer = row?.querySelector<HTMLElement>('.bank-group-drawer');
+      if (!row || !drawer) break;
+      const open = !drawer.classList.contains('is-open');
+      drawer.classList.toggle('is-open', open);
+      drawer.setAttribute('aria-hidden', String(!open));
+      element.setAttribute('aria-expanded', String(open));
+      element.classList.toggle('is-open', open);
+      break;
+    }
     case 'toggle-bank-answer': {
       const row = element.closest('.bank-row');
       const drawer = row?.querySelector<HTMLElement>('.bank-answer-drawer');
@@ -3757,6 +4513,32 @@ async function handleAction(action: string, element: HTMLElement) {
       });
       break;
     }
+    case 'set-theme': {
+      const nextTheme = element.dataset.value === 'dark' ? 'dark' : 'light';
+      setPreference('theme', nextTheme);
+      await commit(draft => { ensurePreferences(draft).theme = nextTheme; });
+      applyTheme();
+      document.querySelectorAll<HTMLButtonElement>('.theme-icon-btn').forEach(btn => {
+        const active = btn.dataset.value === nextTheme;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+      break;
+    }
+    case 'toggle-help-tip': {
+      const targetId = element.dataset.target;
+      const drawer = targetId ? document.getElementById(targetId) : null;
+      if (!drawer) break;
+      const open = !drawer.classList.contains('is-open');
+      drawer.classList.toggle('is-open', open);
+      drawer.setAttribute('aria-hidden', String(!open));
+      element.classList.toggle('is-open', open);
+      element.setAttribute('aria-expanded', String(open));
+      break;
+    }
+    case 'ui-scale-down': stepUiScale(-1); break;
+    case 'ui-scale-up': stepUiScale(1); break;
+    case 'ui-scale-reset': await setUiScale(100, true); break;
     case 'font-smaller': case 'font-larger': fontSize = Math.max(16, Math.min(24, fontSize + (action === 'font-larger' ? 1 : -1))); setPreference('font-size', String(fontSize)); applyTheme(); break;
   }
 }
@@ -3867,6 +4649,9 @@ document.addEventListener('change', async event => {
   if (target.id === 'theme-select') {
     setPreference('theme', target.value);
     try { await commit(draft => { ensurePreferences(draft).theme = target.value as 'light' | 'dark' | 'system'; }); applyTheme(); } catch (error) { notify((error as Error).message, true); }
+  }
+  if (target.id === 'ui-scale-select') {
+    await setUiScale(Number(target.value));
   }
   if (target.id === 'auto-check-update') {
     const enabled = target.checked;
@@ -4073,6 +4858,23 @@ document.addEventListener('change', async event => {
   render();
 });
 document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    if (event.key === '=' || event.key === '+' || event.code === 'NumpadAdd') {
+      event.preventDefault();
+      stepUiScale(1);
+      return;
+    }
+    if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
+      event.preventDefault();
+      stepUiScale(-1);
+      return;
+    }
+    if (event.key === '0' || event.code === 'Numpad0') {
+      event.preventDefault();
+      void setUiScale(100, true);
+      return;
+    }
+  }
   if (document.querySelector('dialog[open]') || busy || event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).matches('input,textarea,select,[contenteditable]')) return;
   if (view !== 'exam' && view !== 'review') return;
   let action: HTMLElement | null = null;
@@ -4134,7 +4936,7 @@ document.addEventListener('visibilitychange', async () => {
 async function boot() {
   try {
     await openStorage(); data = await readData();
-    if (import.meta.env.DEV && (!data.subjects.some(s => s.id === DEV_SEED_SUBJECT_ID) || !data.subjects.some(s => s.id === DEV_SEED_BULK_MARKER))) {
+    if (import.meta.env.DEV && (!data.subjects.some(s => s.id === DEV_SEED_SUBJECT_ID) || !data.subjects.some(s => s.id === DEV_SEED_BULK_MARKER) || !data.subjects.some(s => s.id === DEV_SEED_PPL_SUBJECT_ID))) {
       const seed = buildDevSeedData();
       data = await updateData(draft => {
         for (const subject of seed.subjects) {
@@ -4180,6 +4982,7 @@ async function boot() {
     settings.count = Math.min(settings.count, currentSubject()?.questions.length ?? settings.count);
     settings.rules = [{ topic: '*', difficulty: '*', count: Math.min(10, currentSubject()?.questions.length ?? 10) }];
     applyTheme();
+    applyUiScale();
     rememberDuration = data.preferences?.rememberDuration ?? true;
     if (rememberDuration) settings.duration = data.preferences?.examDuration ?? 45;
     render();

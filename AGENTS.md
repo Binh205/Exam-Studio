@@ -19,3 +19,8 @@ Whenever any code change, bug fix, or feature update is built for release, packa
 4. **Release packaging**:
    - Run `scripts/package-update.ps1` to generate the signed Windows installer and updater manifest in `release/update-v<version>/`.
    - Commit the version bump and create/push a new annotated Git tag `v<version>`.
+
+## UI Motion & Transition Rule (`0.5s` Default)
+
+- Use **`0.5s`** (with smooth easing `cubic-bezier(0.22, 1, 0.36, 1)`) as the default duration for layout and panel transitions across the app (slide drawers, collapsible panels/passages, split-pane expand/collapse, icon rotations, etc.) so users can comfortably follow state changes.
+- Toggle visual state via CSS classes directly on live DOM nodes (instead of replacing `innerHTML`) whenever animating expand/collapse transitions, and temporarily disable transition during active pointer drag/resize so resizing tracks the cursor 1:1.

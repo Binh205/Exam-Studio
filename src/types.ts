@@ -2,6 +2,17 @@ export type Difficulty = 'easy' | 'medium' | 'hard';
 export type CodeSlot = 'code1' | 'code2';
 export type ImageSlot = 'image1' | 'image2';
 export interface QuestionImage { src: string; caption: string }
+export interface QuestionGroup {
+  id: string;
+  title?: string;
+  passage: string;
+  contentVersion?: 1 | 2;
+  code?: string;
+  image?: string;
+  imageCaption?: string;
+  order?: number;
+  shuffleSubQuestions?: boolean;
+}
 export interface CustomFont {
   id: string;
   name: string;
@@ -26,6 +37,7 @@ export interface Question {
   explanation: string;
   dynamic?: { vars: string[] };
   generatedVars?: Record<string, unknown>;
+  group?: QuestionGroup;
 }
 export interface Topic { id: string; name: string; createdAt: number }
 export interface Subject { id: string; name: string; questions: Question[]; updatedAt: number; createdAt?: number; topics?: Topic[] }
@@ -75,6 +87,7 @@ export interface AppData {
     practiceDuration: number;
     confirmQuestionDelete?: boolean;
     theme?: 'light' | 'dark' | 'system';
+    uiScale?: number;
     fontFamily?: string;
     customFonts?: CustomFont[];
     examPresets?: ExamPreset[];

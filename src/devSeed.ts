@@ -1,4 +1,4 @@
-import { normalizeQuestions } from './engine';
+import { normalizeQuestionImport, normalizeQuestions } from './engine';
 import { addLibraryFile, listLibraryDocuments, saveLibraryDocument } from './library';
 import type { MindMapNode } from './mindmap';
 import type { AppData, Attempt, Subject } from './types';
@@ -6,7 +6,282 @@ import { createZip } from './zip';
 
 export const DEV_SEED_SUBJECT_ID = 'dev-seed-rich-editor';
 export const DEV_SEED_BULK_MARKER = 'dev-seed-extra-10';
+export const DEV_SEED_PPL_SUBJECT_ID = 'dev-seed-ppl-groups';
 const DEV_SEED_DB_SUBJECT_ID = 'dev-seed-database';
+
+function buildPplGroupedSubject(now: number): Subject {
+  const questions = normalizeQuestionImport({
+    questions: [
+      {
+        type: 'group',
+        id: 'ppl-grp-scope',
+        topic: 'Scope & Binding',
+        title: 'Bài 1: Phạm vi tĩnh, phạm vi động & Truyền tham số',
+        passage: 'Cho chương trình viết bằng ngôn ngữ giả định hỗ trợ khai báo thủ tục lồng nhau (nested procedures) như bên dưới. Hãy đọc kỹ cấu trúc lồng nhau giữa main, sub1, sub2 và trả lời các câu hỏi từ 1 đến 5.',
+        code: `program Main;
+  var x, y: integer;
+
+  procedure sub1(a: integer);
+    var y: integer;
+  begin
+    x := x + a;
+    y := 20;
+    print(x, y);
+  end;
+
+  procedure sub2();
+    var x: integer;
+  begin
+    x := 100;
+    sub1(5);
+    print(x, y);
+  end;
+
+begin
+  x := 10;
+  y := 2;
+  sub2();
+  print(x, y);
+end.`,
+        questions: [
+          {
+            id: 'ppl-g1-q1',
+            difficulty: 'medium',
+            question: 'Với phạm vi tĩnh (Static / Lexical Scoping) và truyền tham số theo giá trị (Call-by-Value), lệnh print(x, y) bên trong sub1 in ra cặp giá trị nào?',
+            options: ['15, 20', '105, 20', '15, 2', '105, 2'],
+            answer: 0,
+            explanation: 'Theo Static Scoping, sub1 được khai báo trực tiếp trong Main nên biến tự do x của sub1 gắn với x của Main (10). Khi x := x + 5 thì x = 15, còn y là biến cục bộ của sub1 nên y = 20.',
+          },
+          {
+            id: 'ppl-g1-q2',
+            difficulty: 'medium',
+            question: 'Với phạm vi động (Dynamic Scoping) và Call-by-Value, lệnh print(x, y) bên trong sub1 in ra cặp giá trị nào?',
+            options: ['15, 20', '105, 20', '100, 20', '105, 2'],
+            answer: 1,
+            explanation: 'Theo Dynamic Scoping, sub1 được gọi từ sub2 nên x tham chiếu tới biến cục bộ x của sub2 (100). Phép gán x := x + 5 cập nhật x của sub2 thành 105; y là cục bộ của sub1 bằng 20.',
+          },
+          {
+            id: 'ppl-g1-q3',
+            difficulty: 'hard',
+            question: 'Với Static Scoping, sau khi sub1(5) kết thúc, lệnh print(x, y) trong sub2 và lệnh print(x, y) cuối chương trình Main lần lượt in ra gì?',
+            options: [
+              'sub2 in (100, 2); Main in (15, 2)',
+              'sub2 in (105, 2); Main in (10, 2)',
+              'sub2 in (100, 20); Main in (15, 20)',
+              'sub2 in (15, 2); Main in (15, 2)',
+            ],
+            answer: 0,
+            explanation: 'Trong Static Scoping, sub1 thay đổi x toàn cục của Main thành 15, không chạm tới x cục bộ của sub2 (vẫn là 100) và y của sub1 là cục bộ nên y của Main vẫn là 2.',
+          },
+          {
+            id: 'ppl-g1-q4',
+            difficulty: 'medium',
+            question: 'Khi sub1 đang thực thi (được gọi từ sub2), con trỏ liên kết tĩnh (Static Link / Access Link) trong bản ghi kích hoạt (Activation Record) của sub1 trỏ tới đâu?',
+            options: [
+              'Activation Record của Main',
+              'Activation Record của sub2',
+              'Đỉnh ngăn xếp (Stack Pointer)',
+              'Heap chứa biến động',
+            ],
+            answer: 0,
+            explanation: 'Static Link luôn trỏ tới Activation Record của đơn vị bao bọc trực tiếp về mặt cú pháp (lexical parent). Về mặt văn bản chương trình, sub1 nằm trực tiếp trong Main.',
+          },
+          {
+            id: 'ppl-g1-q5',
+            difficulty: 'easy',
+            question: 'Cũng tại thời điểm sub1 đang thực thi, con trỏ liên kết động (Dynamic Link / Control Link) trong Activation Record của sub1 trỏ tới đâu?',
+            options: [
+              'Activation Record của sub2 (hàm gọi nó)',
+              'Activation Record của Main',
+              'Vùng mã lệnh (Code Segment)',
+              'Con trỏ null',
+            ],
+            answer: 0,
+            explanation: 'Dynamic Link lưu địa chỉ Activation Record của hàm đã gọi (caller) để khôi phục khung ngăn xếp khi trả về — ở đây caller của sub1 là sub2.',
+          },
+        ],
+      },
+      {
+        type: 'group',
+        id: 'ppl-grp-cfg',
+        topic: 'Syntax & Parsing',
+        title: 'Bài 2: Văn phạm phi ngữ cảnh (CFG) & Phân tích cú pháp LL(1)',
+        passage: 'Xét văn phạm phi ngữ cảnh G dùng để mô tả biểu thức số học gồm phép cộng (+), phép trừ (-), phép nhân (*) và định danh (id) như sau. Hãy dựa vào văn phạm G để trả lời 5 câu hỏi bên dưới.',
+        code: `E -> E + T | E - T | T
+T -> T * F | F
+F -> ( E ) | id`,
+        questions: [
+          {
+            id: 'ppl-g2-q1',
+            difficulty: 'easy',
+            question: 'Theo văn phạm G, toán tử nào có độ ưu tiên cao hơn giữa (+) và (*)?',
+            options: [
+              '(*) có độ ưu tiên cao hơn (+) vì nằm sâu hơn trong cây cú pháp',
+              '(+) có độ ưu tiên cao hơn (*) vì nằm ở quy tắc đầu tiên E',
+              'Hai toán tử có độ ưu tiên ngang nhau',
+              'Không xác định được vì văn phạm bị nhập nhằng',
+            ],
+            answer: 0,
+            explanation: 'Quy tắc T -> T * F nằm ở mức thấp hơn E -> E + T, nên trong cây cú pháp phép nhân (*) được gom nhánh con trước phép cộng (+), tức (*) ưu tiên cao hơn.',
+          },
+          {
+            id: 'ppl-g2-q2',
+            difficulty: 'medium',
+            question: 'Tính kết hợp (Associativity) của phép trừ (-) trong biểu thức id - id - id theo văn phạm G là gì?',
+            options: [
+              'Kết hợp trái: (id - id) - id',
+              'Kết hợp phải: id - (id - id)',
+              'Không kết hợp (báo lỗi cú pháp)',
+              'Có thể hiểu theo cả hai cách',
+            ],
+            answer: 0,
+            explanation: 'Quy tắc E -> E - T có đệ quy trái (left-recursive), nên cây cú pháp mọc lệch sang trái, tương ứng với (id - id) - id.',
+          },
+          {
+            id: 'ppl-g2-q3',
+            difficulty: 'medium',
+            question: 'Văn phạm G hiện tại có thể đưa trực tiếp vào bộ phân tích cú pháp Top-Down LL(1) không? Vì sao?',
+            options: [
+              'Không, vì G chứa đệ quy trái trực tiếp ở E và T',
+              'Có, vì G không nhập nhằng',
+              'Không, vì G có phép nhân không giao hoán',
+              'Có, chỉ cần thêm dấu ngoặc đơn ở F',
+            ],
+            answer: 0,
+            explanation: 'Bộ phân tích Top-Down (đệ quy đi xuống / LL(1)) sẽ rơi vào vòng lặp vô hạn nếu văn phạm có đệ quy trái (E -> E + T, T -> T * F).',
+          },
+          {
+            id: 'ppl-g2-q4',
+            difficulty: 'hard',
+            question: 'Sau khi khử đệ quy trái cho quy tắc E -> E + T | E - T | T, cặp quy tắc tương đương nào sau đây là đúng?',
+            options: [
+              "E -> T E'   và   E' -> + T E' | - T E' | ε",
+              "E -> E' T   và   E' -> + T | - T | ε",
+              "E -> T + E' | T - E'   và   E' -> T | ε",
+              "E -> T E'   và   E' -> T + E' | T - E' | ε",
+            ],
+            answer: 0,
+            explanation: "Áp dụng công thức chuẩn A -> Aα | Aβ | γ trở thành A -> γA' và A' -> αA' | βA' | ε ta được E -> T E' và E' -> + T E' | - T E' | ε.",
+          },
+          {
+            id: 'ppl-g2-q5',
+            difficulty: 'hard',
+            question: "Trong văn phạm sau khi khử đệ quy trái (E -> T E', E' -> + T E' | - T E' | ε), tập FOLLOW(E') gồm những ký hiệu kết thúc nào?",
+            options: [
+              '{ ), $ }',
+              '{ +, -, ε }',
+              '{ (, id }',
+              '{ *, ), $ }',
+            ],
+            answer: 0,
+            explanation: "Vì E' đứng ở cuối vế phải của E -> T E', nên FOLLOW(E') = FOLLOW(E). E là ký hiệu bắt đầu (có $) và xuất hiện trong F -> ( E ) (có )), nên FOLLOW(E') = { ), $ }.",
+          },
+        ],
+      },
+      {
+        type: 'group',
+        id: 'ppl-grp-closure',
+        topic: 'Functional & Types',
+        title: 'Bài 3: Hàm bậc cao, Closure & Suy diễn kiểu',
+        passage: 'Xét đoạn mã phong cách hàm (Functional / Python-like) định nghĩa hàm bậc cao make_multiplier và áp dụng lên danh sách số nguyên như bên dưới. Trả lời các câu hỏi từ 1 đến 4.',
+        code: `def make_multiplier(k: int):
+    offset = 1
+    def apply(x: int) -> int:
+        return x * k + offset
+    return apply
+
+f = make_multiplier(3)
+nums = [1, 2, 3, 4]
+res = list(map(f, filter(lambda n: n % 2 == 0, nums)))`,
+        questions: [
+          {
+            id: 'ppl-g3-q1',
+            difficulty: 'easy',
+            question: 'Kiểu (Type Signature) chính xác của hàm make_multiplier là gì?',
+            options: [
+              'int -> (int -> int)',
+              '(int, int) -> int',
+              'int -> int',
+              '(int -> int) -> int',
+            ],
+            answer: 0,
+            explanation: 'make_multiplier nhận một tham số k kiểu int và trả về hàm apply có kiểu (int -> int), nên chữ ký kiểu là int -> (int -> int).',
+          },
+          {
+            id: 'ppl-g3-q2',
+            difficulty: 'medium',
+            question: 'Trong hàm lồng nhau apply(x), những biến nào là biến tự do (free variables) được Closure bắt giữ (capture)?',
+            options: [
+              'k và offset',
+              'Chỉ có x',
+              'x, k và offset',
+              'nums và res',
+            ],
+            answer: 0,
+            explanation: 'x là tham số gắn kết (bound variable) của apply; k và offset được khai báo ở phạm vi ngoài (make_multiplier) nên là các biến tự do được Closure bắt giữ.',
+          },
+          {
+            id: 'ppl-g3-q3',
+            difficulty: 'hard',
+            question: 'Vì sao runtime không thể chỉ lưu biến k và offset trong Stack Frame thông thường của make_multiplier?',
+            options: [
+              'Vì Stack Frame bị hủy khi make_multiplier trả về, nhưng f vẫn dùng k và offset về sau (vấn đề upward funarg)',
+              'Vì kiểu int luôn bắt buộc cấp phát trên Heap trong mọi ngôn ngữ',
+              'Vì map và filter chạy song song trên nhiều tiến trình khác nhau',
+              'Vì Stack không thể lưu nhiều hơn 1 biến cục bộ',
+            ],
+            answer: 0,
+            explanation: 'Đây là bài toán upward funarg: hàm trả về một closure sống lâu hơn Activation Record tạo ra nó, nên môi trường chứa biến bị capture (k, offset) phải được đưa lên Heap.',
+          },
+          {
+            id: 'ppl-g3-q4',
+            difficulty: 'easy',
+            question: 'Giá trị của biến res sau khi đoạn mã thực thi xong là gì?',
+            options: ['[7, 13]', '[4, 7, 10, 13]', '[6, 12]', '[2, 4]'],
+            answer: 0,
+            explanation: 'filter giữ các số chẵn là [2, 4]; sau đó map(f, ...) tính f(2) = 2*3 + 1 = 7 và f(4) = 4*3 + 1 = 13 → [7, 13].',
+          },
+        ],
+      },
+      {
+        id: 'ppl-single-lexer',
+        topic: 'Syntax & Parsing',
+        difficulty: 'easy',
+        question: '(Câu lẻ) Trong quy trình biên dịch, nhiệm vụ chính của bộ phân tích từ vựng (Lexer / Scanner) là gì?',
+        options: [
+          'Chuyển chuỗi ký tự mã nguồn thành luồng các token (từ tố) và loại bỏ khoảng trắng/chú thích',
+          'Kiểm tra tương thích kiểu dữ liệu giữa vế trái và vế phải phép gán',
+          'Tối ưu hóa vòng lặp và cấp phát thanh ghi CPU',
+          'Sinh mã hợp ngữ trực tiếp từ văn phạm phi ngữ cảnh',
+        ],
+        answer: 0,
+        explanation: 'Lexer hoạt động dựa trên biểu thức chính quy / otomat hữu hạn (DFA) để gom ký tự thành token gửi cho Parser.',
+      },
+      {
+        id: 'ppl-single-gc',
+        topic: 'Runtime & Memory',
+        difficulty: 'medium',
+        question: '(Câu lẻ) Nhược điểm cố hữu của kỹ thuật thu gom rác đếm tham chiếu (Reference Counting) thuần túy là gì?',
+        options: [
+          'Không tự giải phóng được các chu trình tham chiếu vòng (reference cycles)',
+          'Phải dừng toàn bộ chương trình (Stop-the-world) sau mỗi lần cấp phát',
+          'Không thể biết khi nào bộ nhớ hết tham chiếu ngay lập tức',
+          'Chỉ hoạt động được với ngôn ngữ biên dịch tĩnh sang mã máy',
+        ],
+        answer: 0,
+        explanation: 'Nếu đối tượng A trỏ tới B và B trỏ ngược tới A, bộ đếm tham chiếu của cả hai luôn ≥ 1 dù không còn gốc nào trỏ tới chúng.',
+      },
+    ],
+  });
+
+  return {
+    id: DEV_SEED_PPL_SUBJECT_ID,
+    name: 'Nguyên lý Ngôn ngữ Lập trình (PPL)',
+    updatedAt: now + 1000,
+    createdAt: now - 3 * 24 * 60 * 60 * 1000,
+    questions,
+  };
+}
 
 const EXTRA_SUBJECT_SPECS: Array<{ id: string; name: string; topics: string[] }> = [
   { id: 'dev-seed-extra-1', name: 'Mạng máy tính', topics: ['Mô hình OSI', 'TCP/IP', 'Định tuyến', 'DNS & HTTP'] },
@@ -202,6 +477,7 @@ export function buildDevSeedData(): { subjects: Subject[]; history: Attempt[]; p
   ]);
 
   const subjects: Subject[] = [
+    buildPplGroupedSubject(now),
     {
       id: DEV_SEED_SUBJECT_ID,
       name: 'Demo · Editor & C++',
@@ -262,6 +538,20 @@ export function buildDevSeedData(): { subjects: Subject[]; history: Attempt[]; p
   ];
 
   const presets: NonNullable<AppData['preferences']>['examPresets'] = [
+    {
+      id: 'dev-preset-ppl-full',
+      subjectId: DEV_SEED_PPL_SUBJECT_ID,
+      name: 'Đề PPL đầy đủ 16 câu (3 nhóm đề lớn + 2 câu lẻ)',
+      settings: {
+        count: 16,
+        duration: 30,
+        mode: 'practice',
+        shuffleQuestions: true,
+        shuffleOptions: true,
+        advanced: false,
+        rules: [{ topic: '*', difficulty: '*', count: 16 }],
+      },
+    },
     {
       id: 'dev-preset-1',
       subjectId: DEV_SEED_SUBJECT_ID,

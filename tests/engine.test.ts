@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAttempt, expression, instantiate, normalizeQuestions, selectQuestions, stats, validateBackup } from '../src/engine.ts';
+import { createAttempt, expression, instantiate, normalizeQuestionImport, normalizeQuestions, selectQuestions, stats, validateBackup } from '../src/engine.ts';
+import { findBankDuplicates } from '../src/duplicates.ts';
 import type { ExamSettings } from '../src/types.ts';
 
 const raw = (id = 'q1', topic = 'A') => ({ id, topic, question: 'Chọn đáp án', options: ['Đúng', 'Sai', 'Khác'], answer: 0 });
@@ -107,4 +108,61 @@ test('backup accepts completed dynamic snapshots without evaluating templates ag
   const restored = validateBackup({ version: 1, subjects: [], history: [a], active: null });
   assert.equal(restored.history[0].questions[0].question, a.questions[0].question);
   assert.equal(stats(restored.history[0]).score, stats(a).score);
+});
+
+test('grouped questions import nested JSON, stay contiguous when shuffled, and survive backup round trip', () => {
+  const imported = normalizeQuestionImport({
+    questions: [
+      {
+        type: 'group',
+        id: 'grp-1',
+        topic: 'Scope',
+        title: 'Bài 1',
+        passage: 'Cho chương trình A...',
+        code: 'int x = 1;',
+        questions: [
+          { id: 'g1-q1', question: 'Kết quả static?', options: ['1', '2'], answer: 0 },
+          { id: 'g1-q2', question: 'Kết quả dynamic?', options: ['1', '2'], answer: 1 },
+          { id: 'g1-q3', question: 'Static link trỏ đâu?', options: ['Main', 'Sub'], answer: 0 },
+        ],
+      },
+      { id: 'single-1', topic: 'Lexer', question: 'Lexer làm gì?', options: ['Tokenize', 'Optimize'], answer: 0 },
+      { id: 'single-2', topic: 'GC', question: 'GC là gì?', options: ['Thu gom rác', 'Biên dịch'], answer: 0 },
+    ],
+  });
+  assert.equal(imported.length, 5);
+  assert.equal(imported[0].group?.id, 'grp-1');
+  assert.equal(imported[2].group?.order, 2);
+  assert.equal(imported[3].group, undefined);
+
+  for (let trial = 0; trial < 20; trial++) {
+    const attempt = createAttempt('s', 'PPL', imported, { ...settings, count: 5, shuffleQuestions: true, shuffleOptions: false });
+    const grpIndices = attempt.questions.flatMap((q, i) => q.group?.id === 'grp-1' ? [i] : []);
+    assert.equal(grpIndices.length, 3);
+    assert.deepEqual(grpIndices, [grpIndices[0], grpIndices[0] + 1, grpIndices[0] + 2]);
+    assert.deepEqual(grpIndices.map(i => attempt.questions[i].id), ['g1-q1', 'g1-q2', 'g1-q3']);
+  }
+
+  const attempt = createAttempt('s', 'PPL', imported, { ...settings, count: 5 });
+  const restored = validateBackup({
+    version: 1, revision: 1,
+    subjects: [{ id: 's', name: 'PPL', questions: imported, updatedAt: Date.now() }],
+    history: [], active: attempt,
+  });
+  assert.equal(restored.subjects[0].questions[0].group?.passage, 'Cho chương trình A...');
+  assert.equal(restored.active?.questions.filter(q => q.group?.id === 'grp-1').length, 3);
+});
+
+test('duplicate detection distinguishes identical sub-questions under different group passages', () => {
+  const qs = normalizeQuestionImport([
+    {
+      type: 'group', id: 'g-a', topic: 'PPL', passage: 'Cho chương trình Pascal với thủ tục lồng nhau và phạm vi tĩnh', code: 'program Main; var x: integer; end.',
+      questions: [{ id: 'a1', question: 'Kết quả in ra là gì?', options: ['1', '2'], answer: 0 }],
+    },
+    {
+      type: 'group', id: 'g-b', topic: 'PPL', passage: 'Xét hàm bậc cao Python tạo closure và áp dụng map filter', code: 'def make_multiplier(k): return lambda x: x * k',
+      questions: [{ id: 'b1', question: 'Kết quả in ra là gì?', options: ['1', '2'], answer: 0 }],
+    },
+  ]);
+  assert.equal(findBankDuplicates(qs).length, 0);
 });

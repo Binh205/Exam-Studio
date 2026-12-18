@@ -24,11 +24,21 @@ function normalizedFieldText(question: Question, raw: string): string {
   return collapseSpace(cleaned);
 }
 
+function normalizedGroupContext(question: Question): string {
+  const g = question.group;
+  if (!g) return '';
+  const passageText = g.contentVersion === 2
+    ? plainTextFromHtml(g.passage)
+    : g.passage.replace(/\[(?:code[12]|image[12])\]/gi, ' ');
+  return collapseSpace([passageText, g.code ? collapseSpace(g.code) : ''].filter(Boolean).join(' '));
+}
+
 function normalizedFullQuestionText(question: Question): string {
   const stem = normalizedFieldText(question, question.question);
-  if (question.contentVersion === 2) return stem;
+  const groupCtx = normalizedGroupContext(question);
+  if (question.contentVersion === 2) return collapseSpace([groupCtx, stem].filter(Boolean).join(' '));
   const code = questionCode(question);
-  const parts = [stem, code.code1 ? collapseSpace(code.code1) : '', code.code2 ? collapseSpace(code.code2) : ''].filter(Boolean);
+  const parts = [groupCtx, stem, code.code1 ? collapseSpace(code.code1) : '', code.code2 ? collapseSpace(code.code2) : ''].filter(Boolean);
   return collapseSpace(parts.join(' '));
 }
 
@@ -45,6 +55,7 @@ export function questionContentFingerprint(question: Question): string {
     [...normalizedOptions].sort(),
     images.image1?.src ?? '',
     images.image2?.src ?? '',
+    question.group?.image ?? '',
     question.dynamic?.vars ?? [],
   ]);
 }
