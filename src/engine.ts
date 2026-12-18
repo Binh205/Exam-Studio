@@ -1,5 +1,5 @@
 import jsep from 'jsep';
-import type { AppData, Attempt, Difficulty, ExamSettings, Question, Rule } from './types';
+import type { AppData, Attempt, Difficulty, ExamSettings, Question, QuestionGroup, Rule } from './types';
 import { validExamPreset } from './presets.ts';
 import { codeSlots, contentParts, imageSlots, isRichHtmlEmpty, mathMarkup, proseFields, questionCode, questionImages } from './content.ts';
 import { validateCustomFont } from './fonts.ts';
@@ -165,35 +165,124 @@ export class QuestionImportError extends Error {
   }
 }
 
+function normalizeRawChoiceItem(value: unknown, index: number): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const item = value as Record<string, unknown>;
+  const fail = (message: string): never => { throw new QuestionImportError(index, value, message); };
+  if (item.type !== undefined && item.type !== 'single_choice') fail('Chỉ hỗ trợ câu hỏi có một đáp án đúng hoặc nhóm câu hỏi (type: "group").');
+  const topic = item.topic ?? (Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === 'string').join(' · ') : undefined);
+  if (!Array.isArray(item.options) || !item.options.some(option => typeof option === 'object')) return { ...item, topic };
+  const labels = new Map<string, number>();
+  const options = item.options.map((option, position) => {
+    if (!option || typeof option.label !== 'string' || typeof option.text !== 'string') fail('Mỗi lựa chọn cần có label và text.');
+    const label = option.label.trim().toUpperCase();
+    if (!label || labels.has(label)) fail('Nhãn đáp án bị trùng hoặc rỗng.');
+    labels.set(label, position);
+    return option.text;
+  });
+  const answer = typeof item.correct_answer === 'string'
+    ? labels.get(item.correct_answer.trim().toUpperCase())
+    : item.answer;
+  if (answer === undefined) fail('correct_answer phải khớp với một nhãn đáp án.');
+  return { ...item, topic, options, answer };
+}
+
+function isNestedGroupEntry(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Record<string, unknown>;
+  return item.type === 'group' || (typeof item.passage === 'string' && Array.isArray(item.questions));
+}
+
+function flattenImportItems(items: unknown[], freshIds: boolean): { flat: unknown[]; sources: unknown[] } {
+  const flat: unknown[] = [];
+  const sources: unknown[] = [];
+  const remappedGroupIds = new Map<string, string>();
+  const remapGroupId = (rawId: string): string => {
+    if (!freshIds) return rawId;
+    let mapped = remappedGroupIds.get(rawId);
+    if (!mapped) {
+      mapped = crypto.randomUUID();
+      remappedGroupIds.set(rawId, mapped);
+    }
+    return mapped;
+  };
+
+  for (let i = 0; i < items.length; i++) {
+    const raw = items[i];
+    if (isNestedGroupEntry(raw)) {
+      const fail = (message: string): never => { throw new QuestionImportError(flat.length, raw, message); };
+      if (typeof raw.passage !== 'string' || !raw.passage.trim()) return fail('Nhóm câu hỏi thiếu nội dung mô tả đề lớn (passage).');
+      if (!Array.isArray(raw.questions) || !raw.questions.length) return fail('Nhóm câu hỏi cần có ít nhất một câu hỏi con trong mảng questions.');
+      const passage = raw.passage;
+      const subQuestions = raw.questions;
+      const baseGroupId = raw.id === undefined ? crypto.randomUUID() : String(raw.id).trim();
+      if (!baseGroupId) return fail('ID của nhóm câu hỏi không được để trống.');
+      const groupId = freshIds ? crypto.randomUUID() : baseGroupId;
+      const groupTopic = raw.topic ?? (Array.isArray(raw.tags) ? raw.tags.filter(tag => typeof tag === 'string').join(' · ') : undefined);
+      const groupContentVersion = raw.groupContentVersion === 2 || raw.contentVersion === 2 ? 2
+        : raw.groupContentVersion === 1 || raw.contentVersion === 1 ? 1 : undefined;
+      const groupBase: Omit<QuestionGroup, 'order'> = {
+        id: groupId,
+        passage,
+        ...(typeof raw.title === 'string' && raw.title.trim() ? { title: raw.title.trim() } : {}),
+        ...(groupContentVersion ? { contentVersion: groupContentVersion } : {}),
+        ...(typeof raw.code === 'string' && raw.code ? { code: raw.code } : {}),
+        ...(typeof raw.image === 'string' && raw.image ? { image: raw.image } : {}),
+        ...(typeof raw.imageCaption === 'string' && raw.imageCaption ? { imageCaption: raw.imageCaption } : {}),
+        ...(typeof raw.shuffleSubQuestions === 'boolean' ? { shuffleSubQuestions: raw.shuffleSubQuestions } : {}),
+      };
+      subQuestions.forEach((subRaw, subIdx) => {
+        const normalizedSub = normalizeRawChoiceItem(subRaw, flat.length);
+        if (!normalizedSub || typeof normalizedSub !== 'object') {
+          flat.push(normalizedSub);
+          sources.push(subRaw);
+          return;
+        }
+        const subObj = normalizedSub as Record<string, unknown>;
+        const preparedSub: Record<string, unknown> = {
+          ...subObj,
+          ...(freshIds ? { id: crypto.randomUUID() } : {}),
+          topic: subObj.topic ?? groupTopic,
+          difficulty: subObj.difficulty ?? raw.difficulty,
+          ...(subObj.contentVersion === undefined && raw.contentVersion !== undefined ? { contentVersion: raw.contentVersion } : {}),
+          group: { ...groupBase, order: subIdx },
+        };
+        flat.push(preparedSub);
+        sources.push(subRaw);
+      });
+      continue;
+    }
+
+    const normalized = normalizeRawChoiceItem(raw, flat.length);
+    if (normalized && typeof normalized === 'object') {
+      const obj = { ...(normalized as Record<string, unknown>) };
+      if (freshIds) obj.id = crypto.randomUUID();
+      if (obj.group && typeof obj.group === 'object' && !Array.isArray(obj.group)) {
+        const g = obj.group as Record<string, unknown>;
+        if (typeof g.id === 'string' && g.id.trim()) {
+          obj.group = { ...g, id: remapGroupId(g.id.trim()) };
+        }
+      }
+      flat.push(obj);
+    } else {
+      flat.push(normalized);
+    }
+    sources.push(raw);
+  }
+  return { flat, sources };
+}
+
 export function normalizeQuestionImport(input: unknown, freshIds = false): Question[] {
-  const prepare = (items: unknown[]) => freshIds ? items.map(item => item && typeof item === 'object' ? { ...item, id: crypto.randomUUID() } : item) : items;
-  if (Array.isArray(input)) return normalizeQuestions(prepare(input), input);
+  if (Array.isArray(input)) {
+    const { flat, sources } = flattenImportItems(input, freshIds);
+    return normalizeQuestions(flat, sources);
+  }
   const document = input as { questions?: unknown[] } | null;
   if (!Array.isArray(document?.questions)) {
     throw new Error('JSON cần là mảng câu hỏi hoặc đối tượng có mảng questions.');
   }
-  const questions = document.questions.map((value, index) => {
-    if (!value || typeof value !== 'object') return value;
-    const item = value as Record<string, unknown>;
-    const fail = (message: string): never => { throw new QuestionImportError(index, value, message); };
-    if (item.type !== undefined && item.type !== 'single_choice') fail('Chỉ hỗ trợ câu hỏi có một đáp án đúng.');
-    const topic = item.topic ?? (Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === 'string').join(' · ') : undefined);
-    if (!Array.isArray(item.options) || !item.options.some(option => typeof option === 'object')) return { ...item, topic };
-    const labels = new Map<string, number>();
-    const options = item.options.map((option, position) => {
-      if (!option || typeof option.label !== 'string' || typeof option.text !== 'string') fail('Mỗi lựa chọn cần có label và text.');
-      const label = option.label.trim().toUpperCase();
-      if (!label || labels.has(label)) fail('Nhãn đáp án bị trùng hoặc rỗng.');
-      labels.set(label, position);
-      return option.text;
-    });
-    const answer = typeof item.correct_answer === 'string'
-      ? labels.get(item.correct_answer.trim().toUpperCase())
-      : item.answer;
-    if (answer === undefined) fail('correct_answer phải khớp với một nhãn đáp án.');
-    return { ...item, topic, options, answer };
-  });
-  return normalizeQuestions(prepare(questions), document.questions);
+  const { flat, sources } = flattenImportItems(document.questions, freshIds);
+  return normalizeQuestions(flat, sources);
 }
 
 export function normalizeQuestions(input: unknown, sources?: unknown[], inferContentVersion = true): Question[] {
@@ -250,6 +339,33 @@ export function normalizeQuestions(input: unknown, sources?: unknown[], inferCon
       q.dynamic = { vars: item.dynamic.vars.slice() };
       try { instantiate(q, () => 0.5); } catch (error) { fail(`Câu động — ${(error as Error).message}`); }
     }
+    if (item.group !== undefined) {
+      if (!item.group || typeof item.group !== 'object' || Array.isArray(item.group)) return fail('Thông tin nhóm câu hỏi (group) không hợp lệ.');
+      const g = item.group as Record<string, unknown>;
+      if (typeof g.id !== 'string' || !g.id.trim()) return fail('group.id phải là chuỗi không rỗng.');
+      if (typeof g.passage !== 'string' || !g.passage.trim()) return fail('group.passage không được để trống.');
+      const groupId = g.id.trim();
+      const groupPassage = g.passage;
+      if (g.contentVersion !== undefined && g.contentVersion !== 1 && g.contentVersion !== 2) return fail('group.contentVersion không được hỗ trợ.');
+      if (g.contentVersion === 2 && isRichHtmlEmpty(groupPassage)) return fail('Nội dung mô tả đề lớn (group.passage) không được để trống.');
+      if (g.title !== undefined && typeof g.title !== 'string') return fail('group.title phải là chuỗi.');
+      if (g.code !== undefined && typeof g.code !== 'string') return fail('group.code phải là chuỗi.');
+      if (g.image !== undefined && (typeof g.image !== 'string' || !safeImage(g.image))) return fail('group.image cần là URL http/https hoặc Data URI hợp lệ.');
+      if (g.imageCaption !== undefined && typeof g.imageCaption !== 'string') return fail('group.imageCaption phải là chuỗi.');
+      if (g.order !== undefined && (!Number.isInteger(g.order) || (g.order as number) < 0)) return fail('group.order phải là số nguyên không âm.');
+      if (g.shuffleSubQuestions !== undefined && typeof g.shuffleSubQuestions !== 'boolean') return fail('group.shuffleSubQuestions phải là boolean.');
+      q.group = {
+        id: groupId,
+        passage: groupPassage,
+        ...(typeof g.title === 'string' && g.title.trim() ? { title: g.title.trim() } : {}),
+        ...(g.contentVersion === 1 || g.contentVersion === 2 ? { contentVersion: g.contentVersion } : {}),
+        ...(typeof g.code === 'string' && g.code ? { code: g.code } : {}),
+        ...(typeof g.image === 'string' && g.image ? { image: g.image } : {}),
+        ...(typeof g.imageCaption === 'string' && g.imageCaption ? { imageCaption: g.imageCaption } : {}),
+        ...(typeof g.order === 'number' ? { order: g.order } : {}),
+        ...(typeof g.shuffleSubQuestions === 'boolean' ? { shuffleSubQuestions: g.shuffleSubQuestions } : {}),
+      };
+    }
     if (q.contentVersion === 1 && !q.dynamic?.vars.length) {
       try { validateQuestionContent(q); } catch (error) { fail((error as Error).message); }
     }
@@ -282,11 +398,96 @@ function deduplicateQuestionPool(questions: Question[]): Question[] {
   return [...byKey.values()];
 }
 
+function groupQuestionsAsUnits(questions: Question[]): Question[][] {
+  const units: Question[][] = [];
+  const byGroupId = new Map<string, Question[]>();
+  for (const q of questions) {
+    const gid = q.group?.id;
+    if (!gid) {
+      units.push([q]);
+      continue;
+    }
+    let list = byGroupId.get(gid);
+    if (!list) {
+      list = [];
+      byGroupId.set(gid, list);
+      units.push(list);
+    }
+    list.push(q);
+  }
+  for (const unit of units) {
+    if (unit.length > 1) {
+      unit.sort((a, b) => (a.group?.order ?? 0) - (b.group?.order ?? 0));
+    }
+  }
+  return units;
+}
+
+function selectWithGroups(pool: Question[], rules: Rule[], randomize: boolean): Question[] {
+  const used = new Set<Question>();
+  const picked: Question[] = [];
+  const units = groupQuestionsAsUnits(pool);
+
+  for (const [index, rule] of rules.entries()) {
+    if (!rule.count) continue;
+    // Build eligible units (each unit keeps only its members matching this rule and not yet used).
+    const eligibleUnits = units
+      .map(unit => unit.filter(q => !used.has(q) && matches(q, rule)))
+      .filter(unit => unit.length > 0);
+    const orderedUnits = randomize ? shuffle(eligibleUnits) : eligibleUnits;
+
+    let remaining = rule.count;
+    const rulePicked: Question[] = [];
+    const deferred: Question[][] = [];
+
+    // Pass 1: take full units that fit within remaining count.
+    for (const unit of orderedUnits) {
+      if (remaining === 0) break;
+      if (unit.length <= remaining) {
+        rulePicked.push(...unit);
+        unit.forEach(q => used.add(q));
+        remaining -= unit.length;
+      } else {
+        deferred.push(unit);
+      }
+    }
+
+    // Pass 2: if still short and only larger groups remain, take the leading questions from the smallest fitting group.
+    if (remaining > 0 && deferred.length) {
+      deferred.sort((a, b) => a.length - b.length);
+      for (const unit of deferred) {
+        if (remaining === 0) break;
+        const slice = unit.slice(0, remaining);
+        rulePicked.push(...slice);
+        slice.forEach(q => used.add(q));
+        remaining -= slice.length;
+      }
+    }
+
+    if (remaining > 0) {
+      const assigned = rule.count - remaining;
+      const topic = rule.topic === '*' ? 'Tất cả chủ đề' : rule.topic;
+      const difficulty = ({ easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' })[rule.difficulty as Difficulty];
+      throw new Error(`Không đủ câu cho nhóm ${index + 1} (${topic}${difficulty ? ` · ${difficulty}` : ''}). Hãy giảm nhóm từ ${rule.count} xuống ${assigned} câu hoặc đổi bộ lọc.`);
+    }
+    picked.push(...rulePicked);
+  }
+  return picked;
+}
+
 // Bipartite matching allocates overlapping rules without losing an available valid allocation.
 export function selectQuestions(questions: Question[], rules: Rule[], randomize = true): Question[] {
   if (!rules.length || rules.some(r => !Number.isSafeInteger(r.count) || r.count < 0)) throw new Error('Số câu yêu cầu chưa hợp lệ.');
   if (!rules.some(rule => rule.count)) throw new Error('Vui lòng chọn ít nhất một câu hỏi.');
   const uniquePool = deduplicateQuestionPool(questions);
+  if (questions.some(q => q.group?.id)) {
+    try {
+      return selectWithGroups(uniquePool, rules, randomize);
+    } catch (error) {
+      if (uniquePool.length < questions.length) return selectWithGroups(questions, rules, randomize);
+      throw error;
+    }
+  }
   const runAllocation = (pool: Question[]): Question[] => {
     const candidates: number[][] = [];
     const owners = new Map<number, number>();
@@ -361,7 +562,18 @@ export class QuestionGenerationError extends Error {
 export function createAttempt(subjectId: string, subject: string, questions: Question[], settings: ExamSettings): Attempt {
   if (!Number.isInteger(settings.duration) || settings.duration < 0 || settings.duration > 600) throw new Error('Thời gian cần là số nguyên từ 0 đến 600 phút.');
   let chosen = selectQuestions(questions, examRules(settings));
-  if (settings.shuffleQuestions) chosen = shuffle(chosen);
+  if (settings.shuffleQuestions) {
+    if (chosen.some(q => q.group?.id)) {
+      const units = shuffle(groupQuestionsAsUnits(chosen));
+      chosen = units.flatMap(unit =>
+        unit.length > 1 && unit[0].group?.shuffleSubQuestions ? shuffle(unit) : unit
+      );
+    } else {
+      chosen = shuffle(chosen);
+    }
+  } else if (chosen.some(q => q.group?.id)) {
+    chosen = groupQuestionsAsUnits(chosen).flat();
+  }
   const prepared: Question[] = [];
   const failures: QuestionGenerationError['failures'] = [];
   for (const template of chosen) {
@@ -434,6 +646,7 @@ export function validateBackup(input: unknown): AppData {
   const preferences = data.preferences;
   if (preferences && (typeof preferences.rememberDuration !== 'boolean' || [preferences.examDuration, preferences.practiceDuration].some(value => !Number.isInteger(value) || value < 0 || value > 600))) throw new Error('Cấu hình thời gian trong bản sao lưu không hợp lệ.');
   if (preferences?.theme && !['light', 'dark', 'system'].includes(preferences.theme)) throw new Error('Chế độ hiển thị không hợp lệ.');
+  if (preferences?.uiScale !== undefined && (!Number.isInteger(preferences.uiScale) || preferences.uiScale < 70 || preferences.uiScale > 140)) throw new Error('Tỷ lệ hiển thị không hợp lệ.');
   if (preferences?.fontFamily !== undefined && (typeof preferences.fontFamily !== 'string' || preferences.fontFamily.length > 80)) throw new Error('Phông chữ mặc định không hợp lệ.');
   if (preferences?.customFonts !== undefined && (!Array.isArray(preferences.customFonts) || !preferences.customFonts.every(validateCustomFont))) throw new Error('Danh sách phông chữ tùy chỉnh không hợp lệ.');
   if (preferences?.confirmQuestionDelete !== undefined && typeof preferences.confirmQuestionDelete !== 'boolean') throw new Error('Cấu hình xác nhận xóa không hợp lệ.');

@@ -1,5 +1,23 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 18/12/2026 — Exam Studio 0.5.9: Bộ câu hỏi nhóm (Đề lớn + nhiều câu con), UI Scale toàn app, Mind Map kiểu NotebookLM & Tô màu so sánh câu trùng
+
+- **Bộ câu hỏi nhóm / Đề bài chung (Passage-based Questions)**:
+  - Hỗ trợ `QuestionGroup` (`type: "group"` khi nạp JSON lồng nhau, tự trải phẳng có liên kết `group.id` & `order`), giữ các câu con nằm liền kề nhau theo thứ tự khi chọn đề và trộn đề (`selectQuestions`, `createAttempt`), bảo toàn ngữ cảnh đề lớn qua bản sao lưu và **Luyện lại câu sai**.
+  - **Unified Split Card trong Phòng làm bài & Xem lại**: Cột trái (Đề bài chung) nền trầm dịu, cuộn độc lập và giữ nguyên vị trí cuộn khi chuyển giữa các câu con; có thanh kéo chỉnh chiều ngang (`col-resize`, lưu tự động) và nút tròn đóng/mở cố định 1 vị trí ở góc trên trái (xoay mượt `0.5s` giữa icon mục lục và `<`).
+  - **Slide Drawer Tiến độ làm bài**: Thanh tiến độ trượt mượt `0.5s` từ mép phải với nút đóng/mở cố định 1 vị trí (`<` ↔ `>` xoay 180°), cố định thanh Navbar trên cùng (`position: fixed`) chống hở khi cuộn/overscroll, đưa đồng hồ đếm ngược lên Navbar, và gom cụm câu nhóm responsive tự xuống dòng.
+  - **Ngân hàng câu hỏi & Soạn nhóm**: Gom câu cùng nhóm thành 1 card `Nhóm · N câu` mở rộng được, bổ sung modal **+ Thêm / Sửa nhóm câu hỏi**, và đưa `passage`/`code` vào kiểm tra trùng lặp để tránh báo trùng nhầm.
+- **Tỷ lệ hiển thị toàn ứng dụng (UI Scale) & Cài đặt 2 cột gọn gàng**:
+  - Hỗ trợ chỉnh tỷ lệ hiển thị `75%–125%` (lưu bền vững trong `preferences.uiScale`), kèm phím tắt toàn ứng dụng `Ctrl +`, `Ctrl −`, `Ctrl 0`; bản Desktop Tauri dùng native WebView2 `set_zoom`.
+  - Làm mới hộp thoại **Cài đặt và dữ liệu** dạng 2 cột rộng, chuyển chọn Sáng/Tối thành 2 nút icon Mặt trời/Mặt trăng, thanh Zoom dạng pill giống Microsoft Edge, và thu gọn toàn bộ ghi chú vào nút tròn `?` xổ mượt `0.5s`.
+- **Sơ đồ tư duy (Mind Map) nâng cấp theo NotebookLM**:
+  - Dời toàn bộ nút chức năng (*Chia sẻ/Xuất JSON, Chỉnh sửa, Toàn màn hình*) lên thanh tiêu đề cạnh nút `×` và bỏ thanh footer thừa.
+  - Tự động điều hướng & focus camera mượt `0.5s` vào cụm **nút cha + các nút con** khi bấm mở/thu nhánh (`›` / `‹`), và thay hộp ghi chú đáy bằng **Floating Note Card** kính mờ nổi ở góc dưới-trái canvas kèm auto-focus khi click vào node.
+- **Tô màu phần trùng & khác nhau khi Rà trùng lặp**:
+  - Bổ sung nút **Tô phần trùng** trong hộp thoại so sánh 2 cột, dùng thuật toán LCS tô màu trực tiếp phần trùng nhau (vàng dịu) và phần khác nhau (hồng/đỏ nhẹ) trên thân câu, code, giải thích và từng đáp án (kể cả khi đảo thứ tự).
+- **Đồng bộ Mục lục Tài liệu & Chuẩn hóa chuyển động `0.5s`**:
+  - Gộp nút đóng/mở mục lục tài liệu về 1 nút tròn cố định góc trên trái; đồng bộ toàn bộ transition/animation trên ứng dụng về `0.5s` (`cubic-bezier(0.22, 1, 0.36, 1)`) và ghi quy tắc vào `AGENTS.md`.
+
 ## 16/12/2026 — Exam Studio 0.5.8: Mã đề luyện riêng (nhiều `.zip`), So sánh trùng lặp 2 cột, Trình xem ảnh Zoom/Pan, Dữ liệu mẫu & Logo mới
 
 - **Mã đề luyện riêng (Exam Sets)**: Cho phép nạp cùng lúc một hoặc nhiều file `.json` / `.zip` (tự giải nén ảnh minh họa `images/` vào kho offline) thành các **Mã đề độc lập** ngay tại màn hình **Tạo đề → Mã đề** mà không tự trộn vào Ngân hàng câu hỏi chính; hỗ trợ luyện tập/thi thử trực tiếp và tùy chọn **+ Vào Ngân hàng** (tự lọc trùng `v1`/`v2`) bất cứ lúc nào.

@@ -145,7 +145,7 @@ const ROW_GAP = 16;
 const COL_GAP = 58;
 const PAD_X = 36;
 const PAD_Y = 32;
-const ANIM_MS = 340;
+const ANIM_MS = 500;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function estimateNodeWidth(title: string, depth: number): number {
@@ -276,20 +276,6 @@ export function mountMindMapViewer(params: {
   if (countMindMapNodes(root) > 12) initCollapse(root, '0', 0);
 
   container.innerHTML = `
-    <div class="mm-top-bar">
-      <span class="mm-top-hint">Kéo vùng trống để di chuyển · Cuộn chuột để phóng to/thu nhỏ</span>
-      <div class="mm-top-actions">
-        <button type="button" class="mm-icon-action" data-mm="edit" title="Nạp / Sửa JSON sơ đồ" aria-label="Nạp hoặc sửa JSON">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
-        </button>
-        <button type="button" class="mm-icon-action" data-mm="export" title="Xuất file JSON sơ đồ" aria-label="Xuất JSON">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/></svg>
-        </button>
-        <button type="button" class="mm-icon-action" data-mm="fullscreen" id="mm-fullscreen-btn" title="Toàn màn hình" aria-label="Bật hoặc tắt toàn màn hình">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
-        </button>
-      </div>
-    </div>
     <div class="mm-viewport" id="mm-viewport">
       <div class="mm-stage" id="mm-stage">
         <svg class="mm-svg" aria-hidden="true"></svg>
@@ -318,9 +304,57 @@ export function mountMindMapViewer(params: {
           </button>
         </div>
       </div>
+      <div class="mm-note-card" id="mm-inspector" aria-live="polite" aria-hidden="true"></div>
     </div>
-    <div class="mm-inspector" id="mm-inspector"></div>
   `;
+
+  // Mount header actions next to the modal close button (NotebookLM style)
+  const modalDialog = container.closest('dialog.modal');
+  const modalHeading = modalDialog?.querySelector<HTMLElement>('.modal-heading');
+  const closeBtn = modalHeading?.querySelector<HTMLElement>('[data-action="close-dialog"]');
+  let headerActionsEl: HTMLElement | null = null;
+  if (modalHeading && closeBtn) {
+    modalHeading.querySelector('.mm-header-actions')?.remove();
+    headerActionsEl = document.createElement('div');
+    headerActionsEl.className = 'mm-header-actions';
+    headerActionsEl.innerHTML = `
+      <button type="button" class="mm-icon-action" data-mm="export" title="Chia sẻ / Xuất file JSON sơ đồ" aria-label="Xuất JSON">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      </button>
+      <button type="button" class="mm-icon-action" data-mm="edit" title="Chỉnh sửa / Nạp JSON sơ đồ" aria-label="Chỉnh sửa sơ đồ">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
+      </button>
+      <button type="button" class="mm-icon-action" data-mm="fullscreen" id="mm-fullscreen-btn" title="Toàn màn hình" aria-label="Bật hoặc tắt toàn màn hình">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+      </button>
+    `;
+    modalHeading.insertBefore(headerActionsEl, closeBtn);
+  }
+
+  function handleToolbarAction(action: string) {
+    if (action === 'fullscreen') {
+      const isFull = !!modalDialog?.classList.toggle('is-fullscreen');
+      const btn = (headerActionsEl ?? container).querySelector<HTMLButtonElement>('#mm-fullscreen-btn');
+      if (btn) {
+        btn.title = isFull ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình';
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = isFull
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
+      }
+      setTimeout(fitView, 60);
+    } else if (action === 'edit') {
+      onEditRequest();
+    } else if (action === 'export') {
+      onExportRequest();
+    }
+  }
+
+  const onHeaderActionClick = (event: MouseEvent) => {
+    const action = (event.target as HTMLElement).closest<HTMLElement>('[data-mm]')?.dataset.mm;
+    if (action) handleToolbarAction(action);
+  };
+  headerActionsEl?.addEventListener('click', onHeaderActionClick);
 
   const viewport = container.querySelector<HTMLElement>('#mm-viewport')!;
   const stage = container.querySelector<HTMLElement>('#mm-stage')!;
@@ -358,16 +392,46 @@ export function mountMindMapViewer(params: {
       : { x: PAD_X, y: PAD_Y, width: 180, height: NODE_H };
   }
 
+  let noteOpen = false;
+  let didDrag = false;
+
+  function setNoteOpen(open: boolean) {
+    noteOpen = open;
+    inspector.classList.toggle('is-open', noteOpen);
+    inspector.setAttribute('aria-hidden', String(!noteOpen));
+  }
+
   function renderInspector() {
     const node = findNodeById(selectedId) ?? root;
     const childCount = node.children?.length ?? 0;
     inspector.innerHTML = `
-      <div class="mm-inspector-head">
-        <strong>${escapeHtml(node.title)}</strong>
-        ${childCount ? `<span class="tag bank-pill">${childCount} nhánh con</span>` : '<span class="tag bank-pill">Nút lá</span>'}
+      <div class="mm-note-head">
+        <div class="mm-note-title-wrap">
+          <strong>${escapeHtml(node.title)}</strong>
+          ${childCount ? `<span class="tag bank-pill">${childCount} nhánh con</span>` : '<span class="tag bank-pill">Nút lá</span>'}
+        </div>
+        <button type="button" class="mm-note-close" data-mm="close-note" title="Đóng ghi chú" aria-label="Đóng ghi chú">×</button>
       </div>
-      <p class="mm-inspector-body">${node.summary ? escapeHtml(node.summary) : '<span class="hint">Chưa có mô tả chi tiết cho nhánh này. Bấm nút + / − trên nhánh để mở rộng hoặc thu gọn.</span>'}</p>
+      <p class="mm-note-body">${node.summary ? escapeHtml(node.summary) : '<span class="hint">Chưa có mô tả chi tiết cho nhánh này. Bấm nút › / ‹ trên nhánh để mở rộng hoặc thu gọn.</span>'}</p>
     `;
+  }
+
+  function focusNode(nodeId: string) {
+    const rect = lastNodeRects.get(nodeId);
+    if (!rect) return;
+    const vw = viewport.clientWidth || 860;
+    const vh = viewport.clientHeight || 480;
+    const padLeft = 48;
+    const padRight = 96;
+    const padTop = 44;
+    const padBottom = Math.min(180, Math.round(vh * 0.34));
+    const availW = Math.max(200, vw - padLeft - padRight);
+    const availH = Math.max(160, vh - padTop - padBottom);
+    const centerX = rect.x + rect.width / 2;
+    const centerY = rect.y + rect.height / 2;
+    panX = Math.round(padLeft + availW / 2 - centerX * zoom);
+    panY = Math.round(padTop + availH / 2 - centerY * zoom);
+    applyTransform();
   }
 
   function animateEdges(nextEdges: EdgeCoords[], nextNodeMap: Map<string, LayoutNode>, animate: boolean) {
@@ -529,7 +593,7 @@ export function mountMindMapViewer(params: {
       }
 
       const toggleHtml = n.hasChildren
-        ? `<button type="button" class="mm-toggle ${n.collapsed ? 'is-collapsed' : ''}" data-mm-toggle="${n.id}" aria-label="${n.collapsed ? 'Mở rộng nhánh' : 'Thu gọn nhánh'}" title="${n.collapsed ? `Mở ${n.hiddenCount} nhánh con` : 'Thu gọn nhánh'}">${n.collapsed ? `+${n.hiddenCount}` : '−'}</button>`
+        ? `<button type="button" class="mm-toggle ${n.collapsed ? 'is-collapsed' : ''}" data-mm-toggle="${n.id}" aria-label="${n.collapsed ? 'Mở rộng nhánh' : 'Thu gọn nhánh'}" title="${n.collapsed ? `Mở ${n.hiddenCount} nhánh con` : 'Thu gọn nhánh'}">${n.collapsed ? '›' : '‹'}</button>`
         : '';
       el.innerHTML = `<span class="mm-node-title">${escapeHtml(n.node.title)}</span>${toggleHtml}`;
     }
@@ -558,6 +622,44 @@ export function mountMindMapViewer(params: {
 
     applyTransform();
     renderInspector();
+    return nodes;
+  }
+
+  function focusSubtree(parentId: string, nodes: LayoutNode[]) {
+    const parent = nodes.find(n => n.id === parentId);
+    if (!parent) return;
+    const group = [parent, ...nodes.filter(n => n.parentId === parentId)];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of group) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width + 24);
+      maxY = Math.max(maxY, n.y + n.height);
+    }
+    const vw = viewport.clientWidth || 860;
+    const vh = viewport.clientHeight || 420;
+    const padLeft = 48;
+    const padRight = 96;
+    const padY = 44;
+    const availW = Math.max(220, vw - padLeft - padRight);
+    const availH = Math.max(180, vh - padY * 2);
+    const boxW = Math.max(1, maxX - minX);
+    const boxH = Math.max(1, maxY - minY);
+    const fitZoom = Math.min(availW / boxW, availH / boxH);
+    if (group.length > 1) {
+      if (fitZoom < zoom) {
+        zoom = Math.max(0.5, +fitZoom.toFixed(2));
+      } else if (zoom < 0.85) {
+        zoom = Math.min(1, +Math.min(fitZoom, 0.95).toFixed(2));
+      }
+    }
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const targetScreenX = padLeft + availW / 2;
+    const targetScreenY = padY + availH / 2;
+    panX = Math.round(targetScreenX - centerX * zoom);
+    panY = Math.round(targetScreenY - centerY * zoom);
+    applyTransform();
   }
 
   function fitView() {
@@ -609,7 +711,8 @@ export function mountMindMapViewer(params: {
       if (collapsed.has(id)) collapsed.delete(id);
       else collapsed.add(id);
       selectedId = id;
-      renderTree(true);
+      const nodes = renderTree(true);
+      focusSubtree(id, nodes);
       return;
     }
 
@@ -619,11 +722,22 @@ export function mountMindMapViewer(params: {
       stage.querySelectorAll('.mm-node.is-selected').forEach(el => el.classList.remove('is-selected'));
       nodeEl.classList.add('is-selected');
       renderInspector();
+      setNoteOpen(true);
+      focusNode(selectedId);
       return;
     }
 
     const action = target.closest<HTMLElement>('[data-mm]')?.dataset.mm;
-    if (!action) return;
+    if (action === 'close-note') {
+      setNoteOpen(false);
+      return;
+    }
+    if (!action) {
+      if (noteOpen && !didDrag && !target.closest('.mm-note-card, .mm-float-controls')) {
+        setNoteOpen(false);
+      }
+      return;
+    }
     if (action === 'toggle-all') {
       if (collapsed.size > 0) {
         collapsed.clear();
@@ -635,18 +749,8 @@ export function mountMindMapViewer(params: {
       }
     } else if (action === 'fit-view') {
       fitView();
-    } else if (action === 'fullscreen') {
-      const dialog = container.closest('dialog.modal');
-      const isFull = !!dialog?.classList.toggle('is-fullscreen');
-      const btn = container.querySelector<HTMLButtonElement>('#mm-fullscreen-btn');
-      if (btn) {
-        btn.title = isFull ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình';
-        btn.setAttribute('aria-label', btn.title);
-        btn.innerHTML = isFull
-          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
-          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
-      }
-      setTimeout(fitView, 60);
+    } else if (action === 'fullscreen' || action === 'edit' || action === 'export') {
+      handleToolbarAction(action);
     } else if (action === 'zoom-in') {
       zoom = Math.min(1.6, +(zoom + 0.15).toFixed(2));
       applyTransform();
@@ -655,17 +759,14 @@ export function mountMindMapViewer(params: {
       applyTransform();
     } else if (action === 'download-image') {
       downloadMindMapSvg();
-    } else if (action === 'edit') {
-      onEditRequest();
-    } else if (action === 'export') {
-      onExportRequest();
     }
   });
 
   // Smooth drag-to-pan on viewport background
   const onPointerDown = (event: MouseEvent) => {
-    if ((event.target as HTMLElement).closest('.mm-node, button')) return;
+    if ((event.target as HTMLElement).closest('.mm-node, .mm-note-card, button')) return;
     dragging = true;
+    didDrag = false;
     dragStartX = event.clientX;
     dragStartY = event.clientY;
     panStartX = panX;
@@ -674,8 +775,11 @@ export function mountMindMapViewer(params: {
   };
   const onPointerMove = (event: MouseEvent) => {
     if (!dragging) return;
-    panX = panStartX + (event.clientX - dragStartX);
-    panY = panStartY + (event.clientY - dragStartY);
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag = true;
+    panX = panStartX + dx;
+    panY = panStartY + dy;
     applyTransform();
   };
   const onPointerUp = () => {
@@ -700,6 +804,8 @@ export function mountMindMapViewer(params: {
   return {
     destroy() {
       if (edgeAnimFrame) cancelAnimationFrame(edgeAnimFrame);
+      headerActionsEl?.removeEventListener('click', onHeaderActionClick);
+      headerActionsEl?.remove();
       viewport.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('mousemove', onPointerMove);
       window.removeEventListener('mouseup', onPointerUp);

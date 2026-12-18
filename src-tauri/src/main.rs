@@ -148,6 +148,17 @@ fn library_read_document_bytes(
 }
 
 #[tauri::command]
+fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    if !scale.is_finite() {
+        return Err("Tỷ lệ hiển thị không hợp lệ.".into());
+    }
+    let clamped = scale.clamp(0.7, 1.4);
+    window
+        .set_zoom(clamped)
+        .map_err(|error| format!("Không chỉnh được tỷ lệ hiển thị: {error}"))
+}
+
+#[tauri::command]
 fn open_data_folder(app: tauri::AppHandle, desktop: State<'_, Desktop>) -> Result<(), String> {
     let directory = desktop
         .local
@@ -467,6 +478,7 @@ fn main() {
             append_error_log,
             open_data_folder,
             open_feedback,
+            set_zoom,
             desktop_settings,
             choose_data_directory,
             set_data_directory,
