@@ -41,7 +41,10 @@ function highlightCodeCached(code: string): string {
 const root = document.querySelector<HTMLDivElement>('#app')!;
 let data: AppData = emptyData();
 const mainViews = { dashboard: 'Dashboard', setup: 'Tạo đề', bank: 'Ngân hàng', library: 'Tài liệu', history: 'Lịch sử', feedback: 'Góp ý' } as const;
+const mainViewOrder = Object.keys(mainViews) as Array<keyof typeof mainViews>;
 let view: keyof typeof mainViews | 'exam' | 'review' = 'dashboard';
+let lastRenderedMainView: keyof typeof mainViews | null = null;
+let navResizeObserver: ResizeObserver | null = null;
 let reviewReturn: 'history' | 'dashboard' = 'history';
 let subjectId = '';
 let recentSubjectIds: string[] = (() => {
@@ -386,26 +389,57 @@ function render() {
   const start = focus?.selectionStart;
   const end = focus?.selectionEnd ?? null;
   const inExam = view === 'exam' || view === 'review';
+  const hasResume = !!data.active && !inExam;
   const existingMain = root.querySelector<HTMLElement>('#main');
   const existingHeader = root.querySelector<HTMLElement>('.app-header');
   const sameExamShell = inExam && !!existingMain && !!existingHeader && existingMain.classList.contains('exam-main') && existingHeader.dataset.examView === view;
+  const sameMainShell = !inExam && !!existingMain && !!existingHeader && !existingHeader.hasAttribute('data-exam-view') && existingHeader.dataset.hasResume === (hasResume ? '1' : '0');
+  const renderMainContent = () => (view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'library' ? libraryView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : view === 'feedback' ? feedbackView() : examView(view === 'review'));
+
   if (sameExamShell) {
     existingMain.innerHTML = examView(view === 'review');
+  } else if (sameMainShell) {
+    const prevIdx = lastRenderedMainView ? mainViewOrder.indexOf(lastRenderedMainView) : -1;
+    const nextIdx = mainViewOrder.indexOf(view as keyof typeof mainViews);
+    const slideDir = prevIdx >= 0 && nextIdx >= 0 && nextIdx !== prevIdx
+      ? (nextIdx > prevIdx ? 'from-right' : 'from-left')
+      : '';
+    existingHeader.querySelectorAll<HTMLElement>('.nav-item').forEach(btn => {
+      const active = btn.dataset.view === view;
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    existingMain.innerHTML = renderMainContent();
+    existingMain.classList.remove('view-slide-from-right', 'view-slide-from-left');
+    if (slideDir) {
+      void existingMain.offsetWidth;
+      existingMain.classList.add(`view-slide-${slideDir}`);
+      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    const scrollTopBtn = document.getElementById('scroll-top-btn');
+    if (scrollTopBtn) scrollTopBtn.hidden = !(view === 'bank' || view === 'library' || view === 'history');
+    syncNavPill(true);
   } else {
     root.innerHTML = `
     <a class="skip-link" href="#main">Đến nội dung</a>
-    <header class="app-header"${inExam ? ` data-exam-view="${view}"` : ''}><div class="header-inner">
-      <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Trang chủ">
-        <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
-        <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">
+    <header class="app-header"${inExam ? ` data-exam-view="${view}"` : ` data-has-resume="${hasResume ? '1' : '0'}"`}><div class="header-inner">
+      <a href="#" class="brand" data-action="home" aria-label="Exam Studio — Trang chủ" title="Exam Studio">
+        <span class="brand-full">
+          <img class="logo-light" src="${import.meta.env.BASE_URL}light-mode-logo.png" alt="Exam Studio" width="226" height="60">
+          <img class="logo-dark" src="${import.meta.env.BASE_URL}dark-mode-logo.png" alt="Exam Studio" width="226" height="60">
+        </span>
+        <img class="logo-mark" src="${import.meta.env.BASE_URL}logo-desktop.png" alt="Exam Studio" width="36" height="36">
       </a>
-      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính">${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
-      <div class="header-actions">${view === 'exam' && data.active ? `<div class="timer header-timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>` : ''}${data.active && view !== 'exam' ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
+      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính"><span class="nav-pill-bg" aria-hidden="true"></span>${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" data-tip="${esc(label)}" title="${esc(label)}" aria-label="${esc(label)}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
+      <div class="header-actions">${view === 'exam' && data.active ? `<div class="timer header-timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>` : ''}${hasResume ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
     </div></header>
-    <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${view === 'setup' ? setupView() : view === 'bank' ? bankView() : view === 'library' ? libraryView() : view === 'history' ? historyView() : view === 'dashboard' ? dashboardView() : view === 'feedback' ? feedbackView() : examView(view === 'review')}</main>
-    ${view === 'bank' || view === 'library' || view === 'history' ? `<button type="button" id="scroll-top-btn" class="scroll-top-btn" data-action="scroll-top" title="Lên đầu trang" aria-label="Lên đầu trang">${icon('chevronUp')}</button>` : ''}
-    ${inExam ? '' : `<footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
+    <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${renderMainContent()}</main>
+    ${inExam ? '' : `<button type="button" id="scroll-top-btn" class="scroll-top-btn" data-action="scroll-top" title="Lên đầu trang" aria-label="Lên đầu trang"${view === 'bank' || view === 'library' || view === 'history' ? '' : ' hidden'}>${icon('chevronUp')}</button><footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
+    bindNavPillObserver();
+    syncNavPill(false);
   }
+  if (!inExam) lastRenderedMainView = view as keyof typeof mainViews;
   if (focusId) {
     const next = document.getElementById(focusId) as HTMLInputElement | null;
     next?.focus({ preventScroll: true });
@@ -427,15 +461,52 @@ function render() {
   if (headerEl) document.documentElement.style.setProperty('--header-h', `${headerEl.offsetHeight}px`);
   hydrateMediaImages(root);
   updateClock();
-  syncScrollTopBtn();
+  syncScrollChrome();
 }
 
-function syncScrollTopBtn() {
-  const btn = document.getElementById('scroll-top-btn');
-  if (!btn) return;
-  btn.classList.toggle('is-visible', window.scrollY > 240);
+function syncNavPill(animate = true) {
+  const nav = root.querySelector<HTMLElement>('.app-header nav');
+  const pill = nav?.querySelector<HTMLElement>('.nav-pill-bg');
+  const active = nav?.querySelector<HTMLElement>('.nav-item.active');
+  if (!nav || !pill || !active) return;
+  if (!animate) pill.style.transition = 'none';
+  pill.style.width = `${active.offsetWidth}px`;
+  pill.style.height = `${active.offsetHeight}px`;
+  pill.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+  pill.style.opacity = '1';
+  if (!animate) {
+    void pill.offsetWidth;
+    pill.style.transition = '';
+  }
 }
-window.addEventListener('scroll', syncScrollTopBtn, { passive: true });
+
+function bindNavPillObserver() {
+  navResizeObserver?.disconnect();
+  const nav = root.querySelector<HTMLElement>('.app-header nav');
+  if (!nav || typeof ResizeObserver === 'undefined') return;
+  navResizeObserver = new ResizeObserver(() => syncNavPill(false));
+  navResizeObserver.observe(nav);
+  nav.querySelectorAll('.nav-item').forEach(btn => navResizeObserver!.observe(btn));
+}
+
+function syncScrollChrome() {
+  const btn = document.getElementById('scroll-top-btn');
+  if (btn) btn.classList.toggle('is-visible', !btn.hidden && window.scrollY > 240);
+
+  const header = root.querySelector<HTMLElement>('.app-header:not([data-exam-view])');
+  if (header) {
+    const currentlyScrolled = header.classList.contains('is-scrolled');
+    if (!currentlyScrolled && window.scrollY > 44) {
+      header.classList.add('is-scrolled');
+      requestAnimationFrame(() => syncNavPill(true));
+    } else if (currentlyScrolled && window.scrollY < 16) {
+      header.classList.remove('is-scrolled');
+      requestAnimationFrame(() => syncNavPill(true));
+    }
+  }
+}
+window.addEventListener('scroll', syncScrollChrome, { passive: true });
+window.addEventListener('resize', () => syncNavPill(false), { passive: true });
 
 function bindPassageResizer() {
   const split = root.querySelector<HTMLElement>('.exam-split-card');
@@ -4493,7 +4564,7 @@ async function handleAction(action: string, element: HTMLElement) {
       else showDialog('Xóa câu hỏi?', `<p>Bạn có chắc muốn xóa câu hỏi này?</p><label class="switch-row form-row"><span>Không hiện lại xác nhận này</span><input id="skip-delete-confirmation" type="checkbox"></label><div id="modal-error" role="alert"></div>`, button('close-dialog', 'Hủy') + button('confirm-delete-question', 'Xóa câu hỏi', 'danger-solid', `data-id="${esc(id)}"`));
       break;
     case 'confirm-delete-question': await deleteQuestion(id, !!document.querySelector<HTMLInputElement>('#skip-delete-confirmation')?.checked); break;
-    case 'home': view = 'dashboard'; render(); window.scrollTo({ top: 0 }); break;
+    case 'home': view = 'dashboard'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'go-setup': goToSetup(); break;
     case 'preview-feedback': if (view === 'feedback') feedbackPreview(); break;
     case 'clear-feedback':
@@ -5409,7 +5480,7 @@ async function handleAction(action: string, element: HTMLElement) {
       else historyPage += action === 'history-next' ? 1 : -1;
       render();
       document.getElementById('main')?.focus({ preventScroll: true });
-      window.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       break;
     case 'open-library': view = 'library'; libraryTrash = false; librarySelected.clear(); render(); break;
     case 'open-pack-workspace': openStudyPackWorkspace('import'); break;
