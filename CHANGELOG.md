@@ -1,5 +1,16 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 20/12/2026 — Exam Studio 0.6.1: Floating Glass Pill Navbar, Chuyển trang trượt ngang đồng bộ, Cuộn mượt phân trang & README mới
+
+- **Navbar kính mờ nổi tự thu gọn (Floating Glass Pill)** (`src/main.ts`, `src/style.css`):
+  - Khi cuộn trang xuống, thanh điều hướng co mượt `0.5s` từ hai mép vào giữa thành viên thuốc kính mờ (`backdrop-filter: blur(18px)`) chỉ hiển thị **Logo biểu tượng + Icon** (có tooltip tên tab khi hover); khi cuộn lên đầu trang sẽ bung mượt từ giữa ra thanh navbar đầy đủ.
+  - Giữ nguyên `<header>` trong DOM khi chuyển tab và bổ sung viên thuốc active `.nav-pill-bg` trượt mượt ngang giữa các nút điều hướng (hoạt động cả ở dạng đầy đủ lẫn Glass Pill, hỗ trợ cả Light & Dark Mode).
+- **Chuyển trang trượt ngang theo hướng nút bấm & Cuộn mượt khi đổi trang phân trang**:
+  - Khi chuyển qua lại giữa các trang chính trên Navbar, nội dung trang mới trượt ngang từ phải hoặc trái đồng bộ với hướng trượt của nút active (`0.5s cubic-bezier(0.22, 1, 0.36, 1)`).
+  - Nút phân trang `‹ Trước` / `Sau ›` (Ngân hàng & Lịch sử) và bấm Logo về trang chủ đều cuộn mượt (`behavior: 'smooth'`) lên đầu trang giống nút `^`.
+- **Làm mới `README.md` cho cộng đồng**:
+  - Bổ sung header logo tự thích ứng Light/Dark Mode trên GitHub, bộ badge tự cập nhật phiên bản mới nhất & tổng lượt tải về, tóm tắt hệ tính năng đến `v0.6.x`, hướng dẫn tạo học liệu bằng AI qua **My Shelf** và hướng dẫn build / đóng góp mã nguồn.
+
 ## 20/12/2026 — Exam Studio 0.6.0: My Shelf (Study Pack v1), Thiết kế lại Tạo đề & Barem mẫu, Workspace soạn câu hỏi Rich-Text thống nhất, Error Log & Chuẩn hóa UI toàn app
 
 - **Chuẩn gói học liệu duy nhất `Exam Studio Study Pack v1` & My Shelf Workspace** (`src/studyPack.ts`, `src/packWorkspace.ts`, `tests/study-pack.test.ts`):
