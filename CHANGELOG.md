@@ -1,5 +1,30 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 20/12/2026 — Exam Studio 0.6.0: My Shelf (Study Pack v1), Thiết kế lại Tạo đề & Barem mẫu, Workspace soạn câu hỏi Rich-Text thống nhất, Error Log & Chuẩn hóa UI toàn app
+
+- **Chuẩn gói học liệu duy nhất `Exam Studio Study Pack v1` & My Shelf Workspace** (`src/studyPack.ts`, `src/packWorkspace.ts`, `tests/study-pack.test.ts`):
+  - **1 cổng Nhập / Xuất duy nhất (`My Shelf`)** với icon kệ sách mới thay thế toàn bộ các nút nhập/xuất lẻ tẻ cũ (`Xuất ZIP`, `Nạp đề`, `Tài liệu`); tab `Nạp tài liệu` nhận cả gói `.zip` trọn bộ lẫn file `.json` đơn lẻ (ngân hàng, backup môn, đề mẫu, mindmap).
+  - **Kiểm thử chặt (Strict Validator) & Log sửa lỗi cho AI**: Tự kiểm tra `manifest.json`, cú pháp JSON, schema câu hỏi (đáp án `0-based`, ảnh `images/`), mã đề, ma trận đề và cấu trúc cây Mindmap. Khi có lỗi sẽ **chặn nạp**, hiển thị danh sách lỗi kèm đề xuất sửa và nút **Copy log lỗi cho AI sửa** / **Tải log (`.md`)**.
+  - **Tương thích ngược thông minh (Legacy Auto-Adapter)**: Tự nhận diện gói cũ chưa có `manifest.json` (`*-backup.json` + `chapters/01-*.md` + `mindmaps/Chương-01--*--mindmap.json`), tự ghép cặp tài liệu ↔ mindmap và trích xuất Topic từ metadata Markdown.
+  - **Chống nạp nhầm môn (Subject Mismatch Guard)**: Mặc định chọn Tạo môn mới khi tên môn không khớp; cảnh báo và yêu cầu xác nhận nếu gộp vào môn khác tên.
+  - **Hoàn tác & Chuyển môn hàng loạt**: Bổ sung **Hoàn tác đợt nạp này**, nút **Chuyển môn** cho nhiều tài liệu đã chọn (giữ Mindmap & Chủ đề) trong Tài liệu và **Chuyển môn cho chủ đề đã chọn** trong Ngân hàng.
+  - **Xuất gói chọn lọc chi tiết (`Xuất tài liệu`) & Tab `Mẫu`**: Lưới 6 ô thành phần 3×2 kèm bảng tích chọn chi tiết từng Chủ đề / Mã đề / Ma trận / Tài liệu / Mindmap (giữ nguyên vị trí cuộn khi tích); tab `Mẫu` cho tải gói mẫu `.zip` chuẩn và tạo AI Prompt theo phạm vi.
+- **Thiết kế lại toàn diện trang Tạo đề & Trình chỉnh sửa Barem mẫu** (`src/main.ts`, `src/presets.ts`, `src/style.css`):
+  - Bố cục gọn vừa khung hình ở tỷ lệ `100%` (`Ctrl+0`), cố định footer đáy và thanh `resume-banner` 1 dòng: bước 1 chọn môn 1 hàng, bước 2 gồm 4 tab rõ ràng (**Tạo nhanh** | **Phân bố chủ đề** | **Barem mẫu** | **Mã đề**), bước 3 thiết lập 2 cột gọn kèm ô `Thời gian [45] (phút)` và nút `∞` cỡ lớn.
+  - Ô chọn nhanh Barem đồng bộ vị trí trên cả 2 tab **Tạo nhanh** và **Phân bố chủ đề**; trình **Chỉnh sửa Barem mẫu** đầy đủ (tên, chế độ, thời gian, tối đa 60 dòng phân bố) và hộp thoại **Xem chi tiết Barem** chỉ đọc với cụm nút icon chuẩn (`eye`, `editSquare`, `trash`).
+- **Workspace soạn câu hỏi Rich-Text thống nhất (Câu hỏi đơn & Nhóm câu hỏi)** (`src/editor.ts`, `src/content.ts`, `src/main.ts`):
+  - Gộp `+ Thêm nhóm` vào luồng **`+ Thêm câu hỏi`** trong 1 modal Rich-Text duy nhất dùng chung toàn bộ thanh định dạng `#rt-sidebar` (phông/cỡ chữ, màu sắc, khối code, chèn ảnh, công thức toán LaTeX) cho cả **Đề bài chung (Passage)**, **Câu hỏi con**, **Đáp án** và **Giải thích**.
+  - Thanh chuyển chế độ **`Câu hỏi đơn | Nhóm câu hỏi`** ngay trên header modal mượt `0.5s`, dropdown gắn câu đơn vào nhóm có sẵn, và thanh pill chọn câu con (`Câu 1`, `Câu 2`…) gọn gàng kèm chấm trạng thái & `Xem trước` cả Đề chung lẫn Câu con.
+- **Ngân hàng câu hỏi, Thư viện Tài liệu, Sơ đồ cây & Dialog chuẩn hóa**:
+  - **Ngân hàng câu hỏi**: Bố cục 2 cột cố định Đáp án (trái) + Giải thích trượt mở `0.5s` (phải) không giật layout; icon ẩn/hiện đáp án chuẩn `eye` ↔ `eyeOff`; chuyển `+ Thêm câu hỏi` xuống thanh lọc cạnh nút icon-only hiện đáp án có tooltip hover.
+  - **Thư viện Tài liệu**: Ẩn cụm tab `Tài liệu | Thùng rác` khi thùng rác trống (chỉ hiện nút nhỏ khi có file đã xóa tạm) và chuyển `+ Thêm tài liệu` xuống thanh lọc đồng bộ với Ngân hàng.
+  - **Không gian Đọc/Sửa Tài liệu & Mind Map**: Gom toàn bộ nút điều khiển (`Zoom`, `Đọc/Sửa`, `Lưu thay đổi`, mở thư mục gốc, Toàn màn hình) lên 1 thanh tiêu đề duy nhất, bỏ footer thừa, sửa lỗi dính scrollbar khi Toàn màn hình; nâng cấp nút mở/thu toàn bộ cây Mind Map theo kiểu NotebookLM (`<>` ↔ `><`).
+  - **Chọn môn học / Chọn chủ đề**: Chuẩn hóa dropdown sắp xếp, nút `+ Thêm môn` / `+ Thêm chủ đề`, icon `editSquare`, Single Scroll Container và khóa scrollbar nền (`overflow: hidden` + `scrollbar-gutter: auto`) khi mở bất kỳ dialog nào.
+- **Hệ thống Icon tập trung (`src/icons.ts`), Error Log Workspace & Nút lên đầu trang**:
+  - Tập trung toàn bộ icon SVG về `src/icons.ts` (bổ sung `shelf`, `eyeOff`, `errorLog`, `chevronUp`, bánh răng `settings` kiểu Windows/iOS, và minh họa hộp trống `emptyBoxIllustration`).
+  - Chuyển nút thông báo góc trên phải thành **Error Log Workspace (`Nhật ký lỗi`)** có tab `Tất cả | Chưa xem`, tìm kiếm, sao chép toàn bộ log ra Markdown và trạng thái trống trực quan.
+  - Thêm nút nổi **`^` lên đầu trang** trượt mượt `0.5s` cho các trang **Ngân hàng**, **Tài liệu** và **Lịch sử**; hỗ trợ nhấn `Enter` để lưu nhanh trong hộp thoại 1 ô nhập; chuẩn hóa thanh cuộn Floating Slim + Emerald và tỷ lệ hiển thị đồng nhất trên tất cả các trang (kể cả trang Góp ý & Phòng làm bài).
+
 ## 18/12/2026 — Exam Studio 0.5.9: Bộ câu hỏi nhóm (Đề lớn + nhiều câu con), UI Scale toàn app, Mind Map kiểu NotebookLM & Tô màu so sánh câu trùng
 
 - **Bộ câu hỏi nhóm / Đề bài chung (Passage-based Questions)**:

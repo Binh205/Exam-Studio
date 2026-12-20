@@ -11,6 +11,7 @@ import { escapeHtml } from './content';
 import type { CustomFont } from './types';
 
 export interface QuestionEditorValues {
+  passage?: string;
   question: string;
   options: string[];
   explanation: string;
@@ -18,6 +19,9 @@ export interface QuestionEditorValues {
 
 export interface QuestionEditorController {
   getValues(): QuestionEditorValues;
+  setSubValues(values: { question: string; options: string[]; explanation: string }): void;
+  setPassage(html: string): void;
+  focusQuestion(): void;
   destroy(): void;
 }
 
@@ -138,6 +142,7 @@ export function mountQuestionEditor(params: {
   let recentHighlightColors = loadRecentColors('exam-studio-recent-highlight-colors');
 
   const sidebar = container.querySelector<HTMLElement>('#rt-sidebar')!;
+  const passageHost = container.querySelector<HTMLElement>('#rt-passage');
   const questionHost = container.querySelector<HTMLElement>('#rt-question')!;
   const explanationHost = container.querySelector<HTMLElement>('#rt-explanation')!;
   const optionHosts = [...container.querySelectorAll<HTMLElement>('[data-rt-option]')];
@@ -435,6 +440,9 @@ export function mountQuestionEditor(params: {
     return editor;
   }
 
+  const passageEditor = passageHost
+    ? makeEditor(passageHost, initial.passage ?? '', 'Nhập đề bài chung, ngữ cảnh, đoạn code hoặc ảnh dùng chung cho các câu con…', 'Đề bài chung')
+    : null;
   const questionEditor = makeEditor(questionHost, initial.question, 'Nhập nội dung câu hỏi…', 'Câu hỏi');
   const optionEditors = optionHosts.map((host, i) => {
     const letter = String.fromCharCode(65 + i);
@@ -701,10 +709,26 @@ export function mountQuestionEditor(params: {
   return {
     getValues(): QuestionEditorValues {
       return {
+        ...(passageEditor ? { passage: normalizeEditorHtml(passageEditor) } : {}),
         question: normalizeEditorHtml(questionEditor),
         options: optionEditors.map(normalizeEditorHtml),
         explanation: normalizeEditorHtml(explanationEditor),
       };
+    },
+    setSubValues(values: { question: string; options: string[]; explanation: string }) {
+      questionEditor.commands.setContent(values.question || '', { emitUpdate: false });
+      optionEditors.forEach((ed, i) => {
+        ed.commands.setContent(values.options[i] ?? '', { emitUpdate: false });
+      });
+      explanationEditor.commands.setContent(values.explanation || '', { emitUpdate: false });
+      activeEditor = questionEditor;
+      syncToolbarState(questionEditor);
+    },
+    setPassage(html: string) {
+      passageEditor?.commands.setContent(html || '', { emitUpdate: false });
+    },
+    focusQuestion() {
+      questionEditor.commands.focus();
     },
     destroy() {
       document.removeEventListener('mousedown', onOutsidePointer);
