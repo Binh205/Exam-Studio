@@ -1,4 +1,4 @@
-import type { CodeSlot, ImageSlot, Question, QuestionImage } from './types';
+import type { CodeSlot, ImageSlot, Question, QuestionGroup, QuestionImage } from './types';
 import { getCachedMediaUrl, isMediaUri } from './media.ts';
 
 export const codeSlots = ['code1', 'code2'] as const;
@@ -287,4 +287,12 @@ export function legacyQuestionToEditorFields(question: Question): { question: st
     if (!used.has(slot)) qHtml += legacyAttachmentHtml(question, slot);
   }
   return { question: qHtml, options, explanation };
+}
+
+export function legacyGroupToPassageHtml(group: QuestionGroup): string {
+  if (group.contentVersion === 2) return group.passage;
+  let html = plainTextToParagraphs(group.passage ?? '');
+  if (group.code) html += `<pre><code>${escapeHtml(group.code)}</code></pre>`;
+  if (group.image) html += `<p><img src="${escapeHtml(group.image)}" alt="${escapeHtml(group.imageCaption || '')}"></p>`;
+  return html;
 }
