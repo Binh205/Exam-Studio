@@ -6,7 +6,7 @@ export function validExamSettings(input: unknown): input is ExamSettings {
     Number.isInteger(settings.duration) && settings.duration >= 0 && settings.duration <= 600 &&
     ['exam', 'practice'].includes(settings.mode) &&
     [settings.advanced, settings.shuffleQuestions, settings.shuffleOptions].every(value => typeof value === 'boolean') &&
-    Array.isArray(settings.rules) && settings.rules.length >= 1 && settings.rules.length <= 30 &&
+    Array.isArray(settings.rules) && settings.rules.length >= 1 && settings.rules.length <= 60 &&
     settings.rules.every(rule => !!rule && typeof rule.topic === 'string' && !!rule.topic.trim() &&
       ['*', 'easy', 'medium', 'hard'].includes(rule.difficulty) && Number.isSafeInteger(rule.count) && rule.count >= 0);
 }

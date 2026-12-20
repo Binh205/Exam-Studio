@@ -534,6 +534,32 @@ export function mountMindMapViewer(params: {
     edgeAnimFrame = requestAnimationFrame(step);
   }
 
+  const EXPAND_ALL_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 9 5-5 5 5"/><path d="m7 15 5 5 5-5"/></svg>`;
+  const COLLAPSE_ALL_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 5 5 5-5"/><path d="m7 20 5-5 5 5"/></svg>`;
+
+  function hasAnyCollapsibleBranch(node: MindMapNode, id = '0', depth = 0): boolean {
+    const kids = node.children ?? [];
+    if (depth >= 1 && kids.length > 0) return true;
+    return kids.some((c, i) => hasAnyCollapsibleBranch(c, `${id}.${i}`, depth + 1));
+  }
+
+  function collapseAllBelowRoot(node: MindMapNode, id = '0', depth = 0) {
+    const kids = node.children ?? [];
+    if (depth >= 1 && kids.length > 0) collapsed.add(id);
+    kids.forEach((c, i) => collapseAllBelowRoot(c, `${id}.${i}`, depth + 1));
+  }
+
+  function syncToggleAllButton() {
+    const btn = container.querySelector<HTMLButtonElement>('#mm-toggle-all-btn');
+    if (!btn) return;
+    const allExpanded = collapsed.size === 0 || !hasAnyCollapsibleBranch(root);
+    btn.innerHTML = allExpanded ? COLLAPSE_ALL_SVG : EXPAND_ALL_SVG;
+    btn.title = allExpanded
+      ? 'Thu gọn về nhánh chính (Root + nút con cấp 1)'
+      : 'Mở rộng toàn bộ cây & tất cả các lá';
+    btn.setAttribute('aria-label', btn.title);
+  }
+
   function renderTree(animate = true) {
     const tree = buildLayoutTree(root, '0', null, 0, 0, collapsed);
     const { width, height, nodes, edges } = assignPositions(tree);
@@ -599,6 +625,7 @@ export function mountMindMapViewer(params: {
     }
 
     // Trigger smooth enter transition on next frame
+    syncToggleAllButton();
     if (newlyAdded.length) {
       void stage.offsetWidth;
       requestAnimationFrame(() => {
@@ -742,8 +769,9 @@ export function mountMindMapViewer(params: {
       if (collapsed.size > 0) {
         collapsed.clear();
         renderTree(true);
+        setTimeout(fitView, 60);
       } else {
-        (root.children ?? []).forEach((_, i) => collapsed.add(`0.${i}`));
+        collapseAllBelowRoot(root);
         renderTree(true);
         setTimeout(fitView, 60);
       }
