@@ -73,6 +73,14 @@ function diceScore(a: Set<string>, b: Set<string>): number {
 
 type Candidate = { question: Question; source: DuplicateMatch['source']; words: Set<string> };
 
+function similarityBetween(a: Question, aWords: Set<string>, b: Question, bWords: Set<string>): number {
+  // Sibling sub-questions inside the same QuestionGroup intentionally use parallel phrasing
+  // (e.g. "chỗ trống (1)" vs "chỗ trống (2)"); exact/stem checks still catch true duplicates.
+  if (a.group?.id && a.group.id === b.group?.id) return 0;
+  if (aWords.size < 5 || bWords.size < 5) return 0;
+  return diceScore(aWords, bWords);
+}
+
 export function findImportDuplicates(incoming: Question[], bank: Question[]): DuplicateMatch[] {
   const exact = new Map<string, Candidate>();
   const stems = new Map<string, Candidate>();
@@ -107,8 +115,7 @@ export function findImportDuplicates(incoming: Question[], bank: Question[]): Du
         .slice(0, 6);
       let best = 0.8;
       for (const candidate of new Set(buckets.flat())) {
-        if (candidate.words.size < 5) continue;
-        const score = diceScore(words, candidate.words);
+        const score = similarityBetween(question, words, candidate.question, candidate.words);
         if (score >= best) {
           similar = candidate;
           best = score;
@@ -149,8 +156,8 @@ export function findBankDuplicates(questions: Question[]): BankDuplicatePair[] {
         .slice(0, 6);
       let best = 0.78;
       for (const cand of new Set(buckets.flat())) {
-        if (cand.q.id === q.id || cand.words.size < 5) continue;
-        const score = diceScore(words, cand.words);
+        if (cand.q.id === q.id) continue;
+        const score = similarityBetween(q, words, cand.q, cand.words);
         if (score >= best) {
           best = score;
           bestSim = { q: cand.q, score };
@@ -206,7 +213,8 @@ export function findDuplicatesForQuestion(target: Question, bank: Question[]): B
       continue;
     }
     const candWords = wordsOf(candStem);
-    if (targetWords.size >= 4 && candWords.size >= 4) {
+    const sameGroup = !!(target.group?.id && target.group.id === candidate.group?.id);
+    if (!sameGroup && targetWords.size >= 4 && candWords.size >= 4) {
       const score = diceScore(targetWords, candWords);
       if (score >= 0.72) {
         results.push({ left: target, right: candidate, kind: 'similar', score });
