@@ -2126,7 +2126,7 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     finalSubjectName = subject.name;
 
     // Ensure all topics from pack & overrides exist on subject
-    const existingTopics = topicsOf(subject);
+    const existingTopics = strategy === 'replace' && includeBank ? [] : topicsOf(subject);
     const topicKeys = new Set(existingTopics.map(t => nameKey(t.name)));
     const nextTopics = [...existingTopics];
     const addTopicIfNew = (raw: string) => {
@@ -2183,6 +2183,9 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     if (localizedExams.length) {
       draft.preferences ??= { rememberDuration: true, examDuration: 60, practiceDuration: 0 };
       draft.preferences.examSets ??= [];
+      if (strategy === 'replace') {
+        draft.preferences.examSets = draft.preferences.examSets.filter(e => e.subjectId !== subject.id);
+      }
       for (const ex of localizedExams) {
         const esId = crypto.randomUUID();
         draft.preferences.examSets.push({
@@ -2203,6 +2206,9 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     if (includePresets && pack.examPresets.length) {
       draft.preferences ??= { rememberDuration: true, examDuration: 60, practiceDuration: 0 };
       draft.preferences.examPresets ??= [];
+      if (strategy === 'replace') {
+        draft.preferences.examPresets = draft.preferences.examPresets.filter(p => p.subjectId !== subject.id);
+      }
       const existingPresetKeys = new Set(
         draft.preferences.examPresets.filter(p => p.subjectId === subject.id).map(p => nameKey(p.name)),
       );
@@ -2231,6 +2237,15 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
   let updatedDocs = 0;
   let addedMindmaps = 0;
   if (includeDocs && pack.documents.length) {
+    if (strategy === 'replace') {
+      const existingLibDocs = await listLibraryDocuments();
+      const oldDocIds = existingLibDocs
+        .filter(d => !d.trashedAt && d.subjectId === finalSubjectId)
+        .map(d => d.id);
+      if (oldDocIds.length) {
+        await deleteLibraryDocumentsForever(oldDocIds);
+      }
+    }
     for (let i = 0; i < pack.documents.length; i++) {
       const doc = pack.documents[i];
       const topics = plan.docTopicOverrides.get(i) ?? doc.topics;

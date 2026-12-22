@@ -473,8 +473,8 @@ export function mountStudyPackWorkspace(host: PackWorkspaceHost): { destroy(): v
             <span>Tạo một môn độc lập hoàn toàn, không đụng vào các môn hiện có.</span>
           </button>
           <button type="button" class="pack-strategy-box is-danger ${strategy === 'replace' ? 'is-selected' : ''}" data-pack-strategy="replace"${!host.subjects.length ? ' disabled' : ''}>
-            <strong>Ghi đè ngân hàng</strong>
-            <span>Thay thế toàn bộ câu hỏi của môn đích bằng câu hỏi từ gói này.</span>
+            <strong>Ghi đè dữ liệu môn</strong>
+            <span>Xóa toàn bộ dữ liệu cũ của các mục đã chọn (ngân hàng, đề mẫu, barem, tài liệu) trong môn đích rồi nạp mới từ gói này.</span>
           </button>
         </div>
 
@@ -490,7 +490,7 @@ export function mountStudyPackWorkspace(host: PackWorkspaceHost): { destroy(): v
             <button type="button" class="button secondary" data-pack-strategy="new-subject">Chuyển sang Tạo môn mới “${esc(pack.subjectName)}”</button>
           </div>
         </div>` : ''}
-        ${strategy === 'replace' ? `<label class="checkbox-row pack-replace-confirm"><input type="checkbox" id="pack-replace-confirm"${replaceConfirmed ? ' checked' : ''}><span>Tôi hiểu hành động này sẽ <strong>xóa toàn bộ câu hỏi cũ</strong> trong môn đích trước khi nạp.</span></label>` : ''}
+        ${strategy === 'replace' ? `<label class="checkbox-row pack-replace-confirm"><input type="checkbox" id="pack-replace-confirm"${replaceConfirmed ? ' checked' : ''}><span>Tôi hiểu hành động này sẽ <strong>xóa toàn bộ dữ liệu cũ</strong> thuộc các mục đã chọn trong môn đích trước khi nạp.</span></label>` : ''}
       </section>
 
       ${pack.topics.length ? `<section class="pack-card">
