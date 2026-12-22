@@ -1,5 +1,13 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 22/12/2026 — Exam Studio 0.6.2: Giữ vị trí cuộn danh sách câu hỏi trong Phòng làm bài & Bỏ lồng scrollbar cho mô tả đề nhóm
+
+- **Giữ nguyên vị trí cuộn khi chọn câu trong Phòng làm bài & Xem lại** (`src/main.ts`):
+  - Lưu và khôi phục `scrollTop` của thanh tiến độ (`.palette-drawer`) và lưới câu hỏi (`.question-palette`) qua mỗi lần `render()` trong cùng phòng làm bài, tránh bị giật ngược về Câu 1 khi bấm chọn câu ở phía dưới đề dài.
+  - Khi bấm chọn câu trực tiếp từ danh sách bên phải (`fromPalette`), không ép `window.scrollTo(0, 0)` gây giật toàn trang; chỉ tự cuộn khung câu hỏi lên đầu thẻ và đưa ô `.palette-item.current` vào vùng nhìn thấy (`block: 'nearest'`) khi chuyển câu bằng nút **Câu trước / Câu tiếp** hoặc phím mũi tên.
+- **Loại bỏ lồng scrollbar trong khung mô tả chung của câu hỏi nhóm ở Ngân hàng** (`src/style.css`):
+  - Chuyển `.bank-group-passage` sang `display: flex; flex-direction: column; gap: 8px;` (bỏ `max-height: 220px; overflow: auto;`) để khung mô tả tự giãn chứa đủ nội dung chữ, trong khi khối code (`.bank-group-passage .code-block pre`) vẫn giữ gọn `max-height: 180px; overflow: auto;` cuộn độc lập bên trong.
+
 ## 20/12/2026 — Exam Studio 0.6.1: Floating Glass Pill Navbar, Chuyển trang trượt ngang đồng bộ, Cuộn mượt phân trang & README mới
 
 - **Navbar kính mờ nổi tự thu gọn (Floating Glass Pill)** (`src/main.ts`, `src/style.css`):
