@@ -1374,7 +1374,7 @@ function bankView(): string {
       ${button('bank-next', 'Sau ›', 'secondary bank-page-btn', bankPage >= pages - 1 ? 'disabled' : '')}
     </nav>
   </div>`;
-  const dupCount = findBankDuplicates(subject.questions).length;
+  const dupCount = activeBankDuplicates(subject).length;
   const revealTip = bankRevealAll ? 'Đang hiện sẵn đáp án — bấm để ẩn' : 'Hiện sẵn đáp án cho tất cả câu';
   return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', (dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng')) + button('open-pack-workspace', `${icon('shelf')} My Shelf`))}
     <section class="panel bank-toolbar bank-toolbar-single">
@@ -2073,6 +2073,19 @@ async function saveActiveWorkspaceDocument() {
 
 let activePackWorkspace: { destroy(): void } | null = null;
 
+function dupPairKey(leftId: string, rightId: string): string {
+  return [leftId, rightId].sort().join('::');
+}
+
+function dismissedDupSet(targetSubjectId: string): Set<string> {
+  return new Set(data.preferences?.dismissedDuplicates?.[targetSubjectId] ?? []);
+}
+
+function activeBankDuplicates(subject: Subject): BankDuplicatePair[] {
+  const dismissed = dismissedDupSet(subject.id);
+  return findBankDuplicates(subject.questions).filter(p => !dismissed.has(dupPairKey(p.left.id, p.right.id)));
+}
+
 async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResult> {
   const { pack, strategy, includeBank, includeExams, includePresets, includeDocs } = plan;
   const now = Date.now();
@@ -2159,6 +2172,9 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
           used.add(copy.id);
           return copy;
         });
+        if (draft.preferences?.dismissedDuplicates?.[subject.id]) {
+          delete draft.preferences.dismissedDuplicates[subject.id];
+        }
         addedQuestions = subject.questions.length;
       } else {
         const dupMatches = findImportDuplicates(subject.questions, bankCandidates);
@@ -5340,7 +5356,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'open-dup-compare': {
       const subject = currentSubject();
       if (!subject) throw new Error('Chưa chọn môn học.');
-      const pairs = findBankDuplicates(subject.questions);
+      const pairs = activeBankDuplicates(subject);
       if (!pairs.length) { notify('Ngân hàng môn này không có câu hỏi trùng lặp nào!'); break; }
       dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
       showDupCompareDialog();
@@ -5354,7 +5370,9 @@ async function handleAction(action: string, element: HTMLElement) {
       const subject = data.subjects.find(s => s.id === attempt.subjectId);
       if (!currentQ || !subject) throw new Error('Không tìm thấy môn học gốc trong ngân hàng.');
       const bankSelf = subject.questions.find(q => q.id === currentQ.id) ?? currentQ;
-      const pairs = findDuplicatesForQuestion(bankSelf, subject.questions);
+      const dismissed = dismissedDupSet(subject.id);
+      const pairs = findDuplicatesForQuestion(bankSelf, subject.questions)
+        .filter(p => !dismissed.has(dupPairKey(p.left.id, p.right.id)));
       if (!pairs.length) {
         notify('Không tìm thấy câu trùng lặp nào khác với câu này trong ngân hàng.');
         break;
@@ -5377,9 +5395,29 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'dup-next': if (dupCompare && dupCompare.index < dupCompare.pairs.length - 1) { dupCompare.index++; dupCompare.confirmSide = null; showDupCompareDialog(); } break;
     case 'dup-skip': {
       if (!dupCompare) break;
+      const skipped = dupCompare.pairs[dupCompare.index];
+      const targetSubjectId = dupCompare.subjectId;
+      if (skipped) {
+        const pairKey = dupPairKey(skipped.left.id, skipped.right.id);
+        await commit(draft => {
+          draft.preferences ??= { rememberDuration: true, examDuration: 60, practiceDuration: 0 };
+          draft.preferences.dismissedDuplicates ??= {};
+          const list = draft.preferences.dismissedDuplicates[targetSubjectId] ?? [];
+          if (!list.includes(pairKey)) {
+            draft.preferences.dismissedDuplicates[targetSubjectId] = [...list, pairKey];
+          }
+        });
+      }
       dupCompare.pairs.splice(dupCompare.index, 1);
       dupCompare.confirmSide = null;
-      showDupCompareDialog();
+      render();
+      if (dupCompare.pairs.length) {
+        showDupCompareDialog();
+      } else {
+        dupCompare = null;
+        closeDialog();
+        notify('Đã đánh dấu không trùng — không còn cặp trùng lặp nào.');
+      }
       break;
     }
     case 'dup-ask-delete': {

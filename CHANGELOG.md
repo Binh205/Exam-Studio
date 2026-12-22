@@ -9,8 +9,9 @@
   - Chuyển `.bank-group-passage` sang `display: flex; flex-direction: column; gap: 8px;` (bỏ `max-height: 220px; overflow: auto;`) để khung mô tả tự giãn chứa đủ nội dung chữ, trong khi khối code (`.bank-group-passage .code-block pre`) vẫn giữ gọn `max-height: 180px; overflow: auto;` cuộn độc lập bên trong.
 - **Sửa chế độ Ghi đè (Replace) trong My Shelf / Study Pack** (`src/main.ts`, `src/packWorkspace.ts`):
   - Đổi tên rõ nghĩa thành **Ghi đè dữ liệu môn** và đảm bảo khi chọn Ghi đè sẽ xóa sạch dữ liệu cũ của đúng các mục đang được tích chọn trong môn đích trước khi nạp mới: Chủ đề & Ngân hàng câu hỏi (`subject.topics`, `subject.questions`), Đề mẫu (`examSets`), Ma trận đề mẫu (`examPresets`), và Tài liệu + Mindmap (`deleteLibraryDocumentsForever`) — khắc phục tình trạng chỉ chèn thêm gây trùng lặp.
-- **Khắc phục báo trùng giả giữa các câu con cùng một Câu hỏi nhóm** (`src/duplicates.ts`):
+- **Khắc phục báo trùng giả giữa các câu con cùng một Câu hỏi nhóm & Lưu trạng thái “Không trùng (Bỏ qua)”** (`src/duplicates.ts`, `src/main.ts`, `src/types.ts`):
   - Không áp dụng so sánh tương đồng mờ (Dice similarity) cho hai câu con thuộc cùng một `group.id` (vì chúng dùng chung đoạn đề lớn dài và có cấu trúc câu hỏi song song như *"chỗ trống (1)"* vs *"chỗ trống (2)"*), trong khi vẫn giữ nguyên phát hiện trùng tuyệt đối (`exact`/`stem`).
+  - Lưu bền vững danh sách các cặp đã bấm **Không trùng (Bỏ qua)** vào `preferences.dismissedDuplicates` theo từng môn để cập nhật ngay số đếm `Rà trùng (N)` và không bị báo lại sau khi đóng hộp thoại hay khởi động lại ứng dụng.
 
 ## 20/12/2026 — Exam Studio 0.6.1: Floating Glass Pill Navbar, Chuyển trang trượt ngang đồng bộ, Cuộn mượt phân trang & README mới
 

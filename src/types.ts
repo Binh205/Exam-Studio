@@ -92,6 +92,7 @@ export interface AppData {
     customFonts?: CustomFont[];
     examPresets?: ExamPreset[];
     examSets?: ExamSet[];
+    dismissedDuplicates?: Record<string, string[]>;
   };
   version: 1;
   revision: number;
