@@ -3081,13 +3081,23 @@ body.is-resizing-split {
 }
 
 .bank-group-passage {
-  max-height: 220px;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
   font-size: 14px;
+}
+
+.bank-group-passage .code-block {
+  margin: 0;
+}
+
+.bank-group-passage .code-block pre {
+  max-height: 180px;
+  overflow: auto;
 }
 
 .bank-group-drawer {

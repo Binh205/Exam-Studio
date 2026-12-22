@@ -383,6 +383,8 @@ function render() {
   if (prevPassage?.dataset.groupId) {
     lastPassageScroll = { groupId: prevPassage.dataset.groupId, scrollTop: prevPassage.scrollTop };
   }
+  const prevPaletteDrawerScroll = root.querySelector<HTMLElement>('.palette-drawer')?.scrollTop ?? null;
+  const prevPaletteListScroll = root.querySelector<HTMLElement>('.question-palette')?.scrollTop ?? null;
   const paletteOpen = matchMedia('(min-width: 761px)').matches || !!root.querySelector('details.palette-details[open]');
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
@@ -446,6 +448,16 @@ function render() {
     if (typeof start === 'number' && ['text', 'search'].includes(next?.type ?? '')) next?.setSelectionRange(start, end);
   }
   root.querySelector('details.palette-details')?.toggleAttribute('open', paletteOpen);
+  if (sameExamShell) {
+    if (prevPaletteDrawerScroll !== null) {
+      const nextPaletteDrawer = root.querySelector<HTMLElement>('.palette-drawer');
+      if (nextPaletteDrawer) nextPaletteDrawer.scrollTop = prevPaletteDrawerScroll;
+    }
+    if (prevPaletteListScroll !== null) {
+      const nextPaletteList = root.querySelector<HTMLElement>('.question-palette');
+      if (nextPaletteList) nextPaletteList.scrollTop = prevPaletteListScroll;
+    }
+  }
   if (lastPassageScroll) {
     const nextPassage = root.querySelector<HTMLElement>('.passage-scroll[data-group-id]');
     if (nextPassage && nextPassage.dataset.groupId === lastPassageScroll.groupId) {
@@ -2114,7 +2126,7 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     finalSubjectName = subject.name;
 
     // Ensure all topics from pack & overrides exist on subject
-    const existingTopics = topicsOf(subject);
+    const existingTopics = strategy === 'replace' && includeBank ? [] : topicsOf(subject);
     const topicKeys = new Set(existingTopics.map(t => nameKey(t.name)));
     const nextTopics = [...existingTopics];
     const addTopicIfNew = (raw: string) => {
@@ -2171,6 +2183,9 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     if (localizedExams.length) {
       draft.preferences ??= { rememberDuration: true, examDuration: 60, practiceDuration: 0 };
       draft.preferences.examSets ??= [];
+      if (strategy === 'replace') {
+        draft.preferences.examSets = draft.preferences.examSets.filter(e => e.subjectId !== subject.id);
+      }
       for (const ex of localizedExams) {
         const esId = crypto.randomUUID();
         draft.preferences.examSets.push({
@@ -2191,6 +2206,9 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
     if (includePresets && pack.examPresets.length) {
       draft.preferences ??= { rememberDuration: true, examDuration: 60, practiceDuration: 0 };
       draft.preferences.examPresets ??= [];
+      if (strategy === 'replace') {
+        draft.preferences.examPresets = draft.preferences.examPresets.filter(p => p.subjectId !== subject.id);
+      }
       const existingPresetKeys = new Set(
         draft.preferences.examPresets.filter(p => p.subjectId === subject.id).map(p => nameKey(p.name)),
       );
@@ -2219,6 +2237,15 @@ async function commitStudyPackPlan(plan: PackCommitPlan): Promise<PackCommitResu
   let updatedDocs = 0;
   let addedMindmaps = 0;
   if (includeDocs && pack.documents.length) {
+    if (strategy === 'replace') {
+      const existingLibDocs = await listLibraryDocuments();
+      const oldDocIds = existingLibDocs
+        .filter(d => !d.trashedAt && d.subjectId === finalSubjectId)
+        .map(d => d.id);
+      if (oldDocIds.length) {
+        await deleteLibraryDocumentsForever(oldDocIds);
+      }
+    }
     for (let i = 0; i < pack.documents.length; i++) {
       const doc = pack.documents[i];
       const topics = plan.docTopicOverrides.get(i) ?? doc.topics;
@@ -4405,13 +4432,23 @@ setInterval(async () => {
   }
 }, 1000);
 
-async function navigateQuestion(index: number) {
+async function navigateQuestion(index: number, fromPalette = false) {
   const a = view === 'review' ? data.history.find(a => a.id === reviewId) : data.active;
   if (!a || index < 0 || index >= a.questions.length) return;
   if (view === 'review') reviewIndex = index;
   else await activeChange(a => { a.current = index; });
   render();
-  if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+  if (!fromPalette) {
+    root.querySelector<HTMLElement>('.palette-item.current')?.scrollIntoView({ block: 'nearest' });
+    const headerH = root.querySelector<HTMLElement>('.app-header')?.offsetHeight ?? 88;
+    const panel = root.querySelector<HTMLElement>('.exam-split-card, .question-panel');
+    if (panel) {
+      const top = panel.getBoundingClientRect().top;
+      if (top < headerH) {
+        window.scrollTo({ top: Math.max(0, window.scrollY + top - headerH - 12), behavior: 'instant' });
+      }
+    }
+  }
 }
 
 async function handleAction(action: string, element: HTMLElement) {
@@ -5394,7 +5431,7 @@ async function handleAction(action: string, element: HTMLElement) {
       }
       break;
     }
-    case 'jump': await navigateQuestion(Number(element.dataset.index)); break;
+    case 'jump': await navigateQuestion(Number(element.dataset.index), !!element.closest('.palette-drawer, .question-palette')); break;
     case 'previous': case 'next': await navigateQuestion((view === 'review' ? reviewIndex : data.active?.current ?? 0) + (action === 'next' ? 1 : -1)); break;
     case 'palette-filter': questionFilter = element.dataset.value!; render(); break;
     case 'leave-exam':
