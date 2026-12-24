@@ -32,6 +32,27 @@ Danh sách việc còn mở. Kết quả đã hoàn thành được ghi trong [C
 
 Chi tiết trong [thiết kế Thư viện và AI chat](docs/DOCUMENT_LIBRARY_AND_AI_PLAN.md).
 
+## P4 — Ghi chú & Vẽ nháp trực tiếp theo từng câu hỏi (Per-Question Noting & Drawing)
+
+Kiến trúc đề xuất (tối ưu cho stack Vanilla TypeScript + Vite + Tauri, giữ bundle nhẹ và hỗ trợ tiếng Việt mượt):
+- **Mô hình Hybrid**:
+  - **Lớp vẽ nét (Ink Layer)**: SVG + thư viện `perfect-freehand` (~3.5 KB gzip, 0 dependency) để tạo nét bút thanh đậm mượt như Apple Notes / GoodNotes trên iPad (hỗ trợ cả chuột và bút cảm ứng/stylus qua `PointerEvent.pressure`).
+  - **Lớp chữ (Textbox Layer)**: HTML DOM nổi (`contenteditable`) đặt trên lớp vẽ để gõ tiếng Việt (Telex/VNI) chuẩn 100%, hỗ trợ native in đậm/nghiêng/gạch dưới, copy/paste và không vỡ nét khi zoom.
+  - **Tọa độ tương đối**: Lưu tọa độ theo tỷ lệ chuẩn hóa so với khung chứa để giữ vị trí bám sát khi kéo thanh chia cột đề chung, đóng/mở sidebar tiến độ hoặc đổi cỡ chữ `A− / A+`.
+
+- [ ] **Phase 1 — MVP trong Phòng làm bài & Xem lại**:
+  - Thêm nút **Ghi chú** trên thanh công cụ câu hỏi (mở/khóa chế độ noting; khi khóa vẫn thấy ghi chú nhưng click chọn đáp án bình thường) + nút con mắt ẩn/hiện nhanh.
+  - Floating Toolbar nhỏ gọn (có thể kéo di chuyển): **Chọn/Di chuyển**, **Bút bi (Pen)** 3 độ dày, **Bút dạ quang (Highlighter)** bán trong suốt, **Tẩy theo nét (Stroke Eraser)**, **Textbox**, **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`), **Xóa sạch trang**.
+  - Textbox hỗ trợ **B / I / U**, chọn cỡ chữ, 6–7 màu chuẩn tương phản tốt cho Light/Dark mode; **tự động nhớ cỡ chữ, màu chữ và nét bút lần gần nhất**; tự tạm tắt phím tắt `1–9` và `← →` khi đang gõ.
+  - Hỗ trợ **nhiều trang cho từng câu**: Trang 0 (ghi trực tiếp lên đề) + nút `+` thêm các **trang nháp riêng** (`Nháp 1`, `Nháp 2`, …).
+  - Với **câu hỏi nhóm**: ghi chú trên **Đề bài chung (cột trái)** đi theo xuyên suốt cả nhóm; ghi chú trên câu hỏi (cột phải) và các trang nháp đi theo từng câu con.
+  - Lưu tự động vector JSON vào bài làm (`Attempt`) để giữ nguyên khi lưu thoát hoặc xem lại kết quả.
+- [ ] **Phase 2 — Nâng cao**:
+  - Vẽ đường thẳng / mũi tên (giữ `Shift` hoặc công cụ Arrow) để trace con trỏ/tham chiếu.
+  - Tùy chọn nền giấy nháp: Trắng trơn / Chấm bi (dot grid) / Ô ly nhẹ.
+  - Tùy chọn ghim ghi chú gắn vào câu hỏi gốc trong Ngân hàng (Study Note) để giữ lại cho các lần ôn sau.
+- **Chủ đích không làm** (giữ trải nghiệm gọn nhẹ khi thi): Không dùng bảng màu RGB phức tạp, không làm raster/pixel eraser, không làm quản lý layer hay chèn hình/shape phức tạp.
+
 ## Ý tưởng đã cân nhắc (tạm không làm)
 
 Các ý tưởng khả thi về mặt kỹ thuật nhưng chưa phù hợp với trải nghiệm gọn gàng hiện tại nên tạm không triển khai:

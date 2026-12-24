@@ -1,5 +1,22 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 24/12/2026 — Exam Studio 0.6.3: Báo lỗi câu hỏi, Đánh số dòng Code, Navbar Pill phòng thi & Ghi chú / Vẽ nháp trực tiếp theo câu hỏi
+
+- **Báo lỗi câu hỏi & Danh sách "Câu bị báo lỗi" mở Workspace sửa trực tiếp** (`src/main.ts`, `src/types.ts`, `src/style.css`):
+  - Thêm nút **Báo lỗi** ngay trên thanh công cụ câu hỏi trong Phòng làm bài & Xem lại kết quả, mở hộp thoại nhỏ cho phép chọn nhanh loại lỗi (`Sai đề / code`, `Sai đáp án đúng`, `Sai giải thích`, `Lỗi hiển thị / công thức`) và nhập mô tả ngắn tùy chọn (có thể để trống và lưu ngay).
+  - Thêm nút **Câu bị báo lỗi** kèm số lượng nổi bật ngay cạnh nút **Rà trùng** trong Ngân hàng, hiển thị danh sách câu chờ sửa (hỗ trợ cả Ngân hàng, Mã đề / ExamSet và Nhóm đề chung).
+  - Bấm **Mở sửa** nhảy thẳng vào Question/Group Editor Workspace (tự focus đúng tab câu con bị báo lỗi), hiển thị banner ghi chú lỗi và tùy chọn tự động gỡ báo lỗi sau khi lưu.
+- **Đánh số dòng cho mọi khối Code** (`src/content.ts`, `src/main.ts`, `src/style.css`):
+  - Tự động hiển thị cột số dòng (`1, 2, 3, …`) bên trái cho toàn bộ khối code (`Code 1` / `Code 2`, đề bài chung, câu hỏi, giải thích, Ngân hàng), khớp 1:1 từng dòng, cố định khi cuộn ngang và `user-select: none` để nút **Sao chép** chỉ lấy code sạch.
+- **Tối giản Phòng làm bài với Floating Glass Pill Navbar & Căn chỉnh Dashboard** (`src/main.ts`, `src/style.css`):
+  - Gom `[ Logo | Lưu và thoát | ⏱ Đồng hồ | ⚙ Cài đặt ]` vào thanh pill kính mờ nổi ở trên cùng, bỏ Nhật ký lỗi & dòng tiêu đề thừa trong phòng thi; chuyển tên đề và nhãn `Luyện tập / Thi thử` lên đầu thanh **Tiến độ làm bài** bên phải.
+  - Sửa khoảng cách dưới cho thanh `.resume-banner.is-compact` (`margin-bottom: 16px`) để không bị dính sát vào khung bộ lọc trên Dashboard.
+- **Ghi chú & Vẽ nháp trực tiếp toàn màn hình làm bài (Per-Question Noting — Phase 1 & 2)** (`src/notes.ts`, `src/types.ts`, `src/main.ts`, `src/style.css`):
+  - Vùng ghi chú phủ toàn màn hình làm bài (dừng gọn tại mép trái thanh Tiến độ), lưu tạm theo bài đang làm (`data.active`) và tự giải phóng bộ nhớ khi nộp bài hoặc bỏ bài.
+  - **Khóa bố cục chặt + Transition `0.5s` khôi phục bố cục đã lưu**: khi mở hoặc hiện ghi chú sẽ khóa thanh tiến độ, đề chung, kéo chia cột và `A− / A+`; khi quay lại câu có ghi chú ở bố cục khác sẽ lướt mượt `0.5s` về đúng trạng thái đã lưu trước khi hiện ghi chú.
+  - **Thanh công cụ nổi thông minh**: nhớ vị trí kéo thả gần nhất, nút thu gọn/mở rộng cố định 1 vị trí kèm phím tắt `H` + menu đổi nhanh công cụ dạng icon, popover tự lật hướng lên/xuống, stepper chỉnh cỡ chữ `[ − | 14 | + ]`, 4 màu gần nhất + bảng chọn màu HSV căn giữa hỗ trợ **RGB / HEX / HSL & Eyedropper**.
+  - **Đầy đủ công cụ nháp**: Textbox tiếng Việt (`B / I / U`), 3 ngòi bút (`Bút bi`, `Bút chì`, `Dạ quang` dùng `perfect-freehand`, nhớ riêng màu & độ đậm từng ngòi), 6 hình khối cơ bản (gồm **Đường cong** & **Mũi tên cong** có tay cầm uốn cong, chọn/sửa/xóa được), **gắn kết thông minh kiểu Draw.io** giữa Textbox và mũi tên/đường cong, **Tẩy theo nét** và **Undo / Redo (`Ctrl+Z / Ctrl+Y`)**.
+
 ## 22/12/2026 — Exam Studio 0.6.2: Giữ vị trí cuộn danh sách câu hỏi trong Phòng làm bài & Bỏ lồng scrollbar cho mô tả đề nhóm
 
 - **Giữ nguyên vị trí cuộn khi chọn câu trong Phòng làm bài & Xem lại** (`src/main.ts`):

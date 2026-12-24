@@ -1,6 +1,6 @@
 {
   "name": "exam-studio",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Ứng dụng ôn luyện và thi thử offline",
   "author": "Exam Studio",
   "main": "desktop/main.cjs",
@@ -40,7 +40,8 @@
     "@tiptap/pm": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
     "highlight.js": "^11.11.1",
-    "jsep": "^1.4.0"
+    "jsep": "^1.4.0",
+    "perfect-freehand": "^1.2.3"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0",
