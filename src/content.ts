@@ -166,6 +166,17 @@ export interface RichRenderOptions {
   copyButtonHtml?: string;
 }
 
+export function trimTrailingNewline(code: string): string {
+  return code.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+}
+
+export function codeGutterHtml(code: string): string {
+  const count = trimTrailingNewline(code).split('\n').length;
+  let html = '<span class="code-gutter" aria-hidden="true">';
+  for (let i = 1; i <= count; i++) html += `<span>${i}</span>`;
+  return `${html}</span>`;
+}
+
 export function renderRichHtml(html: string, options: RichRenderOptions = {}): string {
   if (!html) return '';
   if (typeof DOMParser === 'undefined') {
@@ -184,13 +195,14 @@ export function renderRichHtml(html: string, options: RichRenderOptions = {}): s
     if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed') return '';
 
     if (tag === 'pre') {
-      const codeText = el.textContent ?? '';
+      const codeText = trimTrailingNewline(el.textContent ?? '');
       const highlighted = options.highlightCode ? options.highlightCode(codeText) : escapeHtml(codeText);
+      const gutter = codeGutterHtml(codeText);
       if (options.controls) {
         const copyBtn = options.copyButtonHtml ?? '';
-        return `<span class="code-block"><span class="code-header"><span>Code</span>${copyBtn}</span><code class="code-source">${highlighted}</code></span>`;
+        return `<span class="code-block"><span class="code-header"><span>Code</span>${copyBtn}</span><span class="code-body">${gutter}<code class="code-source">${highlighted}</code></span></span>`;
       }
-      return `<pre class="rich-code-block"><code>${highlighted}</code></pre>`;
+      return `<pre class="rich-code-block"><span class="code-body">${gutter}<code class="code-source">${highlighted}</code></span></pre>`;
     }
 
     if (tag === 'img') {

@@ -23,14 +23,18 @@ Danh sách việc còn mở. Kết quả đã hoàn thành được ghi trong [C
 
 ## P3 — Thư viện tài liệu và AI chat
 
-- [ ] Thêm **Tải bộ mẫu AI** cạnh **Nạp JSON** trong Ngân hàng. Xuất prompt, JSON mẫu và hướng dẫn từ [bộ mẫu của dự án](docs/ai-chat/HUONG-DAN.md). Kiểm tra gói xuất offline và nạp thử JSON mẫu.
-- [ ] Xây dựng Thư viện local theo môn và nhiều chủ đề. Cho thêm PDF, TXT, Markdown, ảnh và tài liệu khác, sao chép hoặc liên kết file, tìm/lọc và mở bằng ứng dụng mặc định. Quản lý danh mục môn/chủ đề trong Ngân hàng.
-- [ ] Hoàn thiện đổi thư mục lưu, xử lý file mất, thùng rác và sao lưu/khôi phục có file. Nghiệm thu đổi tên, gộp, xóa môn/chủ đề với dữ liệu đã có.
-- [ ] Thêm **Chuẩn bị cho AI** trong Thư viện để chọn file, điền môn/chủ đề vào prompt, sao chép prompt và mở vị trí tài liệu. Người dùng gửi qua AI chat đang dùng rồi nạp JSON bằng luồng hiện tại.
 - [ ] Đánh giá trình xem PDF, OCR và tìm kiếm toàn văn sau khi thư viện hoạt động ổn định.
 - [ ] **Đa nhiệm nhiều cửa sổ nổi (Floating Draggable & Resizable Dialogs)**: Cho phép mở **cùng lúc nhiều hộp thoại** (ví dụ: vừa mở **Sơ đồ cây (Mind Map)** vừa mở **Tài liệu học tập**), hỗ trợ **kéo thả di chuyển** (drag) và **kéo chỉnh kích thước tự do** (resize) theo bố cục người dùng tự sắp xếp (không ép chia khung cố định kiểu Snap Layout / `Win + Z`), cho phép vừa đối chiếu Mind Map vừa đọc/chỉnh sửa trực tiếp cả tài liệu lẫn sơ đồ cây khi ôn tập.
 
 Chi tiết trong [thiết kế Thư viện và AI chat](docs/DOCUMENT_LIBRARY_AND_AI_PLAN.md).
+
+## P4 — Ghi chú & Vẽ nháp trực tiếp theo từng câu hỏi (mở rộng tiếp)
+
+Các tính năng nền tảng (overlay toàn màn hình làm bài, khóa bố cục & transition `0.5s`, thanh công cụ nổi nhớ vị trí/thu gọn `H`, Textbox, 3 ngòi bút `perfect-freehand`, 6 hình khối gồm đường cong/mũi tên cong, gắn kết thông minh kiểu Draw.io, tẩy theo nét, Undo/Redo, bảng màu RGB/HEX/HSL) đã hoàn thành ở `v0.6.3`. Các mục còn mở:
+
+- [ ] **Nhiều trang nháp riêng cho từng câu** (`Đề bài` | `Nháp 1` | `Nháp 2` | `+`): cho phép mở thêm các trang nháp độc lập ngay trong từng câu khi cần không gian rộng để vẽ sơ đồ, bảng biến thiên hoặc tính toán dài.
+- [ ] **Tùy chọn nền giấy nháp** cho các trang nháp riêng: Trắng trơn / Chấm bi (dot grid) / Ô ly nhẹ.
+- [ ] **Ghim ghi chú vào Ngân hàng (Study Note — tùy chọn)**: cho phép người dùng chủ động đánh dấu giữ lại một số ghi chú quan trọng gắn với câu hỏi gốc thay vì giải phóng toàn bộ sau khi nộp bài.
 
 ## Ý tưởng đã cân nhắc (tạm không làm)
 

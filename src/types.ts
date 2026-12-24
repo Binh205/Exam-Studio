@@ -67,6 +67,62 @@ export interface ExamSet {
   createdAt: number;
   mergedToBankAt?: number;
 }
+export interface NoteTextbox {
+  id: string;
+  x: number;
+  y: number;
+  html: string;
+  color: string;
+  fontSize: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+}
+export interface NoteStroke {
+  id: string;
+  tool: 'pen' | 'pencil' | 'highlighter';
+  color: string;
+  size: number;
+  points: [number, number, number][];
+}
+export type NoteShapeKind = 'line' | 'arrow' | 'curve' | 'curved-arrow' | 'rect' | 'ellipse';
+export interface NoteShape {
+  id: string;
+  kind: NoteShapeKind;
+  color: string;
+  size: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Relative perpendicular bend ratio for curved lines/arrows (e.g. 0.22) */
+  bend?: number;
+  /** Optional Draw.io-style binding of start point to a textbox */
+  startBind?: { boxId: string };
+}
+export interface NotePage {
+  id: string;
+  name: string;
+  background?: 'blank' | 'dots' | 'grid';
+  textboxes: NoteTextbox[];
+  strokes: NoteStroke[];
+  shapes?: NoteShape[];
+}
+export interface NoteLayoutSnapshot {
+  paletteCollapsed: boolean;
+  passageCollapsed: boolean;
+  passageRatio: number;
+  fontSize: number;
+}
+export interface QuestionNoteData {
+  layout?: NoteLayoutSnapshot;
+  overlay: {
+    textboxes: NoteTextbox[];
+    strokes: NoteStroke[];
+    shapes?: NoteShape[];
+  };
+  pages?: NotePage[];
+}
 export interface Attempt {
   id: string;
   subject: string;
@@ -79,6 +135,17 @@ export interface Attempt {
   answers: (number | null)[];
   flags: boolean[];
   current: number;
+  notes?: Record<string, QuestionNoteData>;
+}
+export interface QuestionReport {
+  id: string;
+  subjectId: string;
+  questionId: string;
+  groupId?: string;
+  examSetId?: string;
+  note: string;
+  reportedAt: number;
+  updatedAt: number;
 }
 export interface AppData {
   preferences?: {
@@ -92,6 +159,7 @@ export interface AppData {
     customFonts?: CustomFont[];
     examPresets?: ExamPreset[];
     examSets?: ExamSet[];
+    questionReports?: QuestionReport[];
   };
   version: 1;
   revision: number;
