@@ -4,8 +4,8 @@ import rust from 'highlight.js/lib/languages/rust';
 import { createAttempt, examRules, instantiate, matches, normalizeQuestionImport, normalizeQuestions, QuestionGenerationError, QuestionImportError, retryMissedQuestions, selectQuestions, stats, validateBackup } from './engine';
 import { desktop, emptyData, invoke, openStorage, readData, updateData } from './storage';
 import { version as appVersion } from '../package.json';
-import type { AppData, Attempt, CustomFont, Difficulty, ErrorNotice, ExamPreset, ExamSet, ExamSettings, Question, QuestionGroup, Rule, Subject } from './types';
-import { codeSlots, imageSlots, isRichHtmlEmpty, legacyGroupToPassageHtml, legacyQuestionToEditorFields, plainTextFromHtml, questionCode, questionImages, renderProse, renderRichHtml, usedAttachments, type Attachment } from './content';
+import type { AppData, Attempt, CustomFont, Difficulty, ErrorNotice, ExamPreset, ExamSet, ExamSettings, NoteLayoutSnapshot, Question, QuestionGroup, QuestionReport, Rule, Subject } from './types';
+import { codeGutterHtml, codeSlots, imageSlots, isRichHtmlEmpty, legacyGroupToPassageHtml, legacyQuestionToEditorFields, plainTextFromHtml, questionCode, questionImages, renderProse, renderRichHtml, trimTrailingNewline, usedAttachments, type Attachment } from './content';
 import { allFontOptions, applyAppFont, DEFAULT_FONT_FAMILY, registerCustomFonts, sanitizeFontName } from './fonts';
 import { mountQuestionEditor, type QuestionEditorController } from './editor';
 import { buildDevSeedData, DEV_SEED_BULK_MARKER, DEV_SEED_PPL_SUBJECT_ID, DEV_SEED_SUBJECT_ID, seedDevLibraryDocuments } from './devSeed';
@@ -26,6 +26,7 @@ import { buildSubjectZipBundle } from './bundle';
 import { buildStudyPackTemplateZip, buildStudyPackZip, type PackExportSelection } from './studyPack';
 import { mountStudyPackWorkspace, type PackCommitPlan, type PackCommitResult, type PackWorkspaceTab } from './packWorkspace';
 import { emptyBoxIllustration, icon } from './icons';
+import { emptyQuestionNote, hasAnyNoteContent, mountExamNotes, type ExamNotesController, type NoteSurfaceTarget, type NoteTool } from './notes';
 
 hljs.registerLanguage('rust', rust);
 const highlightCache = new Map<string, string>();
@@ -124,8 +125,8 @@ let bankPageSize = preferredPageSize('bank');
 let historyPageSize = preferredPageSize('history');
 let busy = false;
 let rememberDuration = true;
-let editingQuestion: { subjectId: string; original: Question | null; id: string } | null = null;
-let editingGroup: { subjectId: string; groupId: string | null; originalIds: string[] } | null = null;
+let editingQuestion: { subjectId: string; examSetId?: string; original: Question | null; id: string } | null = null;
+let editingGroup: { subjectId: string; examSetId?: string; groupId: string | null; originalIds: string[] } | null = null;
 let activeQuestionEditor: QuestionEditorController | null = null;
 let activeMindMap: MindMapController | null = null;
 let mindmapDocId: string | null = null;
@@ -146,6 +147,24 @@ interface DupCompareState {
 }
 let dupCompare: DupCompareState | null = null;
 let dupHighlightOn = false;
+interface ReportDialogState {
+  subjectId: string;
+  questionId: string;
+  groupId?: string;
+  examSetId?: string;
+  questionNumber?: number;
+  topic: string;
+  excerpt: string;
+  groupTitle?: string;
+  sourceLabel?: string;
+  returnToReportedList?: boolean;
+}
+let activeReportDialog: ReportDialogState | null = null;
+let activeExamNotes: ExamNotesController | null = null;
+let noteModeActive = false;
+let notesHidden = false;
+let noteActiveTool: NoteTool = 'text';
+let noteLayoutTransitionTimer: number | null = null;
 interface PendingExamSetEntry {
   fileName: string;
   name: string;
@@ -433,8 +452,9 @@ function render() {
         </span>
         <img class="logo-mark" src="${import.meta.env.BASE_URL}logo-desktop.png" alt="Exam Studio" width="36" height="36">
       </a>
-      ${inExam ? `<span class="workspace-label">${view === 'review' ? 'Xem lại bài làm' : 'Phòng làm bài'}</span>` : `<nav aria-label="Điều hướng chính"><span class="nav-pill-bg" aria-hidden="true"></span>${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" data-tip="${esc(label)}" title="${esc(label)}" aria-label="${esc(label)}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav>`}
-      <div class="header-actions">${view === 'exam' && data.active ? `<div class="timer header-timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>` : ''}${hasResume ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>
+      ${inExam
+        ? `<span class="exam-pill-sep" aria-hidden="true"></span>${button('leave-exam', `${view === 'review' ? reviewBackLabel() : 'Lưu và thoát'}`, 'text exam-pill-leave')}<div class="header-actions">${view === 'exam' && data.active ? `<div class="timer header-timer" id="exam-clock" role="timer" aria-label="Thời gian làm bài">${icon('clock')}<span></span></div>` : ''}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>`
+        : `<nav aria-label="Điều hướng chính"><span class="nav-pill-bg" aria-hidden="true"></span>${Object.entries(mainViews).map(([v, label]) => `<button class="nav-item ${view === v ? 'active' : ''}" data-action="navigate" data-view="${v}" data-tip="${esc(label)}" title="${esc(label)}" aria-label="${esc(label)}" ${view === v ? 'aria-current="page"' : ''}>${icon(v)}<span>${label}</span></button>`).join('')}</nav><div class="header-actions">${hasResume ? button('resume', `${icon('play')}<span class="hide-small">Tiếp tục bài</span>`, 'quiet') : ''}${notificationBell()}${button('preferences', icon('settings'), 'icon-button', 'aria-label="Cài đặt và dữ liệu" title="Cài đặt và dữ liệu"')}</div>`}
     </div></header>
     <main id="main" class="main ${inExam ? 'exam-main' : ''}" tabindex="-1">${renderMainContent()}</main>
     ${inExam ? '' : `<button type="button" id="scroll-top-btn" class="scroll-top-btn" data-action="scroll-top" title="Lên đầu trang" aria-label="Lên đầu trang"${view === 'bank' || view === 'library' || view === 'history' ? '' : ' hidden'}>${icon('chevronUp')}</button><footer class="footer"><span>Exam Studio <span class="version">v${appVersion}</span></span><span>Dữ liệu lưu ${dataLocation}</span></footer>`}`;
@@ -469,6 +489,7 @@ function render() {
   enhanceSelects(root);
   bindScoreChartInteractions();
   bindPassageResizer();
+  bindExamNotes();
   const headerEl = root.querySelector<HTMLElement>('.app-header');
   if (headerEl) document.documentElement.style.setProperty('--header-h', `${headerEl.offsetHeight}px`);
   hydrateMediaImages(root);
@@ -520,17 +541,174 @@ function syncScrollChrome() {
 window.addEventListener('scroll', syncScrollChrome, { passive: true });
 window.addEventListener('resize', () => syncNavPill(false), { passive: true });
 
+function currentLayoutSnapshot(): NoteLayoutSnapshot {
+  return {
+    paletteCollapsed,
+    passageCollapsed,
+    passageRatio,
+    fontSize,
+  };
+}
+
+function layoutMatchesSnapshot(snap: NoteLayoutSnapshot, hasGroup: boolean): boolean {
+  if (snap.paletteCollapsed !== paletteCollapsed) return false;
+  if (snap.fontSize !== fontSize) return false;
+  if (hasGroup) {
+    if (snap.passageCollapsed !== passageCollapsed) return false;
+    if (Math.abs(snap.passageRatio - passageRatio) > 0.5) return false;
+  }
+  return true;
+}
+
+function isExamLayoutLocked(): boolean {
+  if (view !== 'exam' || !data.active) return false;
+  if (noteModeActive) return true;
+  const q = data.active.questions[data.active.current];
+  return !!q && hasAnyNoteContent(data.active.notes?.[q.id]) && !notesHidden;
+}
+
+function applyLayoutSnapshotToDom(snap: NoteLayoutSnapshot) {
+  paletteCollapsed = snap.paletteCollapsed;
+  passageCollapsed = snap.passageCollapsed;
+  passageRatio = snap.passageRatio;
+  fontSize = snap.fontSize;
+  setPreference('passage-ratio', String(passageRatio));
+  setPreference('font-size', String(fontSize));
+  document.documentElement.style.setProperty('--question-size', `${fontSize}px`);
+
+  const drawer = root.querySelector<HTMLElement>('.palette-drawer');
+  const workspace = root.querySelector<HTMLElement>('.exam-workspace');
+  const edgeBtn = root.querySelector<HTMLButtonElement>('.exam-edge-right');
+  if (drawer && workspace && edgeBtn) {
+    drawer.classList.toggle('is-collapsed', paletteCollapsed);
+    drawer.setAttribute('aria-hidden', String(paletteCollapsed));
+    workspace.classList.toggle('palette-open', !paletteCollapsed);
+    edgeBtn.classList.toggle('is-open', !paletteCollapsed);
+    edgeBtn.setAttribute('aria-expanded', String(!paletteCollapsed));
+  }
+
+  const split = root.querySelector<HTMLElement>('.exam-split-card');
+  const pane = split?.querySelector<HTMLElement>('.passage-pane');
+  const passageBtn = split?.querySelector<HTMLButtonElement>('.passage-toggle-btn');
+  if (split && pane) {
+    split.classList.remove('is-resizing');
+    split.style.setProperty('--passage-col', `${passageRatio}%`);
+    split.classList.toggle('is-collapsed', passageCollapsed);
+    pane.setAttribute('aria-hidden', String(passageCollapsed));
+    if (passageBtn) passageBtn.setAttribute('aria-expanded', String(!passageCollapsed));
+  }
+}
+
+function enterNotesWithTransition(targetMode: 'edit' | 'view') {
+  if (noteLayoutTransitionTimer !== null) {
+    window.clearTimeout(noteLayoutTransitionTimer);
+    noteLayoutTransitionTimer = null;
+  }
+  const a = data.active;
+  if (view !== 'exam' || !a) return;
+  const q = a.questions[a.current];
+  if (!q) return;
+  const saved = a.notes?.[q.id];
+  const savedLayout = saved && hasAnyNoteContent(saved) ? saved.layout : undefined;
+  const hasGroup = !!q.group?.id;
+
+  if (savedLayout && !layoutMatchesSnapshot(savedLayout, hasGroup)) {
+    // Keep notes hidden while smoothly transitioning the live DOM to the saved layout (0.5s)
+    notesHidden = true;
+    noteModeActive = false;
+    applyLayoutSnapshotToDom(savedLayout);
+    noteLayoutTransitionTimer = window.setTimeout(() => {
+      noteLayoutTransitionTimer = null;
+      notesHidden = false;
+      noteModeActive = targetMode === 'edit';
+      render();
+    }, 520);
+    return;
+  }
+
+  notesHidden = false;
+  noteModeActive = targetMode === 'edit';
+  render();
+}
+
+function bindExamNotes() {
+  activeExamNotes?.destroy();
+  activeExamNotes = null;
+  if (view !== 'exam' || !data.active) {
+    noteModeActive = false;
+    return;
+  }
+  const attempt = data.active;
+  const q = attempt.questions[attempt.current];
+  if (!q) return;
+
+  const examMain = root.querySelector<HTMLElement>('#main.exam-main');
+  if (!examMain) return;
+  const surfaces: NoteSurfaceTarget[] = [{ scopeKey: q.id, container: examMain, label: 'Bài làm' }];
+
+  const targetAttemptId = attempt.id;
+  activeExamNotes = mountExamNotes({
+    surfaces,
+    getNote: scopeKey => attempt.notes?.[scopeKey] ?? emptyQuestionNote(),
+    getLayoutSnapshot: currentLayoutSnapshot,
+    onSave: (scopeKey, nextData) => {
+      const hasContent = hasAnyNoteContent(nextData);
+      attempt.notes ??= {};
+      if (hasContent) attempt.notes[scopeKey] = nextData;
+      else delete attempt.notes[scopeKey];
+
+      const noteBtn = root.querySelector<HTMLElement>('[data-action="toggle-note-mode"]');
+      if (noteBtn) {
+        noteBtn.classList.toggle('has-notes', hasContent);
+        const existingDot = noteBtn.querySelector('.note-btn-dot');
+        if (hasContent && !existingDot) {
+          const dot = document.createElement('i');
+          dot.className = 'note-btn-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          noteBtn.appendChild(dot);
+        } else if (!hasContent && existingDot) {
+          existingDot.remove();
+        }
+      }
+
+      void updateData(draft => {
+        const target = draft.active?.id === targetAttemptId ? draft.active : null;
+        if (!target) return;
+        target.notes ??= {};
+        if (hasContent) target.notes[scopeKey] = nextData;
+        else delete target.notes[scopeKey];
+      }).then(fresh => {
+        data = fresh;
+      }).catch(() => { /* ignore background save race */ });
+    },
+    active: noteModeActive,
+    hidden: notesHidden,
+    tool: noteActiveTool,
+    onToolChange: tool => { noteActiveTool = tool; },
+    onToggleHidden: () => {
+      notesHidden = !notesHidden;
+      if (notesHidden) noteModeActive = false;
+      render();
+    },
+    onCloseMode: () => {
+      noteModeActive = false;
+      render();
+    },
+  });
+}
+
 function bindPassageResizer() {
   const split = root.querySelector<HTMLElement>('.exam-split-card');
   const resizer = split?.querySelector<HTMLElement>('.passage-resizer');
   if (!split || !resizer) return;
   resizer.addEventListener('dblclick', () => {
+    if (isExamLayoutLocked()) return;
     passageRatio = 46;
     split.style.setProperty('--passage-col', `${passageRatio}%`);
     setPreference('passage-ratio', String(passageRatio));
   });
   resizer.addEventListener('pointerdown', (e: PointerEvent) => {
-    if (e.button !== 0 || split.classList.contains('is-collapsed')) return;
+    if (e.button !== 0 || split.classList.contains('is-collapsed') || isExamLayoutLocked()) return;
     e.preventDefault();
     resizer.setPointerCapture(e.pointerId);
     resizer.classList.add('is-dragging');
@@ -1325,10 +1503,11 @@ function bankGroupCard(entry: Extract<BankEntry, { kind: 'group' }>): string {
   const topics = [...new Set(questions.map(q => q.topic))];
   const diffs = [...new Set(questions.map(q => q.difficulty))];
   const actions = `<div class="bank-row-actions">${button('edit-group', bankEditSvg, 'icon-button bank-edit-icon', `data-id="${esc(group.id)}" title="Sửa nhóm câu hỏi" aria-label="Sửa nhóm câu hỏi"`)}${button('delete-group', icon('trash'), 'icon-button danger', `data-id="${esc(group.id)}" title="Xóa cả nhóm câu hỏi" aria-label="Xóa cả nhóm câu hỏi"`)}</div>`;
+  const groupReportedCount = questions.filter(q => !!findQuestionReport(subjectId, q.id)).length;
   const subRows = questions.map((q, idx) => bankCard(q, startNumber + idx)).join('');
   return `<article class="bank-row bank-group-row" id="bank-group-${esc(group.id)}" tabindex="-1">
     <div class="bank-row-main">
-      <div class="bank-cell-num"><strong>${rangeLabel}</strong><span class="tag tag-group bank-group-count">Nhóm · ${questions.length} câu</span></div>
+      <div class="bank-cell-num"><strong>${rangeLabel}</strong><span class="tag tag-group bank-group-count">Nhóm · ${questions.length} câu</span>${groupReportedCount ? `<span class="tag bank-reported-tag" title="Nhóm này có ${groupReportedCount} câu bị báo lỗi">${icon('alert')} Báo lỗi (${groupReportedCount})</span>` : ''}</div>
       <div class="bank-cell-content">
         ${group.title ? `<div class="bank-group-title">${esc(group.title)}</div>` : ''}
         <div class="bank-group-passage">${groupPassageMarkup(group, true)}</div>
@@ -1375,8 +1554,13 @@ function bankView(): string {
     </nav>
   </div>`;
   const dupCount = findBankDuplicates(subject.questions).length;
+  const reportedCount = resolveSubjectReports(subject).length;
   const revealTip = bankRevealAll ? 'Đang hiện sẵn đáp án — bấm để ẩn' : 'Hiện sẵn đáp án cho tất cả câu';
-  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', (dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng')) + button('open-pack-workspace', `${icon('shelf')} My Shelf`))}
+  const dupBtn = dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng');
+  const reportedBtn = reportedCount
+    ? button('open-reported-questions', `${icon('alert')} Câu bị báo lỗi (${reportedCount})`, 'secondary report-alert-btn')
+    : button('open-reported-questions', `${icon('alert')} Câu bị báo lỗi`, 'secondary');
+  return `${pageHeading('Ngân hàng câu hỏi', 'Khám phá nội dung trước khi bắt đầu làm đề.', dupBtn + reportedBtn + button('open-pack-workspace', `${icon('shelf')} My Shelf`))}
     <section class="panel bank-toolbar bank-toolbar-single">
       ${bankSubjectPicker()}
       <label class="search-field">${icon('search')}<input type="search" id="bank-search" placeholder="Tìm câu hỏi, đề nhóm, ID, code…" value="${esc(query)}" aria-label="Tìm câu hỏi"></label>
@@ -1401,6 +1585,8 @@ const bankEyeClosedSvg = icon('eyeOff');
 
 function bankCard(template: Question, number: number): string {
   const opening = `<article class="bank-row" id="bank-question-${esc(template.id)}" tabindex="-1">`;
+  const report = findQuestionReport(subjectId, template.id);
+  const reportedTag = report ? `<span class="tag bank-reported-tag" title="${esc(report.note.trim() ? `Báo lỗi: ${report.note.trim()}` : 'Câu hỏi này đã được báo lỗi')}">${icon('alert')} Báo lỗi</span>` : '';
   const revealBtn = button('toggle-bank-answer', bankRevealAll ? bankEyeOpenSvg : bankEyeClosedSvg, `icon-button bank-edit-icon bank-eye-btn${bankRevealAll ? ' is-open' : ''}`, `aria-expanded="${bankRevealAll}" title="Hiện / Ẩn đáp án và giải thích" aria-label="Hiện đáp án câu ${number}"`);
   const actions = `<div class="bank-row-actions">${revealBtn}${button('edit-question', bankEditSvg, 'icon-button bank-edit-icon', `data-id="${esc(template.id)}" title="Sửa câu hỏi" aria-label="Sửa câu hỏi ${esc(template.id)}"`)}${button('delete-question', icon('trash'), 'icon-button danger', `data-id="${esc(template.id)}" title="Xóa câu hỏi" aria-label="Xóa câu hỏi ${esc(template.id)}"`)}</div>`;
   try {
@@ -1408,7 +1594,7 @@ function bankCard(template: Question, number: number): string {
     const optionsHtml = q.options.map((o, index) => `<button type="button" class="bank-opt ${index === q.answer ? 'is-correct' : ''}" data-action="pick-bank-option" data-correct="${index === q.answer ? '1' : '0'}"><b>${String.fromCharCode(65 + index)}</b><span class="prose">${questionProse(q, o)}</span><span class="bank-opt-check" aria-hidden="true">${index === q.answer ? icon('check') : ''}</span></button>`).join('');
     return `${opening}
       <div class="bank-row-main">
-        <div class="bank-cell-num"><strong>Câu ${number}</strong></div>
+        <div class="bank-cell-num"><strong>Câu ${number}</strong>${reportedTag}</div>
         <div class="bank-cell-content">
           ${questionBody(q)}
           ${q.dynamic ? `<div class="bank-row-sub"><span class="bank-dynamic-inline"><span class="hint">Câu động</span>${button('preview-dynamic', 'Sinh lại mẫu', 'text', `data-id="${esc(q.id)}"`)}</span></div>` : ''}
@@ -1446,11 +1632,13 @@ function questionTags(q: Question): string {
 }
 function attachmentMarkup(q: Question, slot: Attachment, controls: boolean): string | undefined {
   if (slot === 'code1' || slot === 'code2') {
-    const code = questionCode(q)[slot];
-    if (!code) return;
+    const rawCode = questionCode(q)[slot];
+    if (!rawCode) return;
+    const code = trimTrailingNewline(rawCode);
     const text = highlightCodeCached(code);
-    if (!controls) return `<span class="embedded-code"><code>${text}</code></span>`;
-    return `<span class="code-block"><span class="code-header"><span>Code ${slot.slice(-1)}</span>${button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"')}</span><code class="code-source">${text}</code></span>`;
+    const gutter = codeGutterHtml(code);
+    if (!controls) return `<span class="embedded-code"><span class="code-body">${gutter}<code class="code-source">${text}</code></span></span>`;
+    return `<span class="code-block"><span class="code-header"><span>Code ${slot.slice(-1)}</span>${button('copy-code', `${icon('copy')} Sao chép`, 'text', 'aria-label="Sao chép code"')}</span><span class="code-body">${gutter}<code class="code-source">${text}</code></span></span>`;
   }
   const image = questionImages(q)[slot];
   if (!image) return;
@@ -3163,15 +3351,205 @@ function showDupCompareDialog() {
   if (dialog) annotateDupComparison(dialog);
 }
 
+interface ResolvedQuestionReport {
+  report: QuestionReport;
+  question: Question;
+  location: 'bank' | 'examSet';
+  numberInSource: number;
+  examSet?: ExamSet;
+}
+
+function allQuestionReports(source: AppData = data): QuestionReport[] {
+  return source.preferences?.questionReports ?? [];
+}
+
+function findQuestionReport(subId: string, questionId: string, source: AppData = data): QuestionReport | undefined {
+  return allQuestionReports(source).find(r => r.subjectId === subId && r.questionId === questionId);
+}
+
+function detectAttemptExamSet(attempt: Attempt, questionId: string): ExamSet | undefined {
+  const sets = (data.preferences?.examSets ?? []).filter(es => es.subjectId === attempt.subjectId);
+  const byTitle = sets.find(es => attempt.subject.endsWith(` · ${es.name}`) && es.questions.some(q => q.id === questionId));
+  if (byTitle) return byTitle;
+  return sets.find(es => es.questions.some(q => q.id === questionId));
+}
+
+function resolveSubjectReports(subject: Subject, source: AppData = data): ResolvedQuestionReport[] {
+  const reports = allQuestionReports(source).filter(r => r.subjectId === subject.id);
+  const sets = (source.preferences?.examSets ?? []).filter(es => es.subjectId === subject.id);
+  const resolved: ResolvedQuestionReport[] = [];
+  for (const report of reports) {
+    if (report.examSetId) {
+      const es = sets.find(s => s.id === report.examSetId);
+      const esIdx = es ? es.questions.findIndex(q => q.id === report.questionId) : -1;
+      if (es && esIdx >= 0) {
+        resolved.push({ report, question: es.questions[esIdx], location: 'examSet', numberInSource: esIdx + 1, examSet: es });
+        continue;
+      }
+    }
+    const bankIdx = subject.questions.findIndex(q => q.id === report.questionId);
+    if (bankIdx >= 0) {
+      resolved.push({ report, question: subject.questions[bankIdx], location: 'bank', numberInSource: bankIdx + 1 });
+      continue;
+    }
+    let foundSet: ExamSet | undefined;
+    let foundIdx = -1;
+    for (const es of sets) {
+      const idx = es.questions.findIndex(q => q.id === report.questionId);
+      if (idx >= 0) { foundSet = es; foundIdx = idx; break; }
+    }
+    if (foundSet && foundIdx >= 0) {
+      resolved.push({ report, question: foundSet.questions[foundIdx], location: 'examSet', numberInSource: foundIdx + 1, examSet: foundSet });
+    }
+  }
+  resolved.sort((a, b) => (b.report.updatedAt || b.report.reportedAt) - (a.report.updatedAt || a.report.reportedAt));
+  return resolved;
+}
+
+function upsertQuestionReport(draft: AppData, params: { subjectId: string; questionId: string; groupId?: string; examSetId?: string; note: string }) {
+  const prefs = ensurePreferences(draft);
+  const list = [...(prefs.questionReports ?? [])];
+  const now = Date.now();
+  const idx = list.findIndex(r => r.subjectId === params.subjectId && r.questionId === params.questionId);
+  if (idx >= 0) {
+    list[idx] = {
+      ...list[idx],
+      groupId: params.groupId ?? list[idx].groupId,
+      examSetId: params.examSetId ?? list[idx].examSetId,
+      note: params.note,
+      updatedAt: now,
+    };
+  } else {
+    list.unshift({
+      id: crypto.randomUUID(),
+      subjectId: params.subjectId,
+      questionId: params.questionId,
+      ...(params.groupId ? { groupId: params.groupId } : {}),
+      ...(params.examSetId ? { examSetId: params.examSetId } : {}),
+      note: params.note,
+      reportedAt: now,
+      updatedAt: now,
+    });
+  }
+  prefs.questionReports = list;
+}
+
+function removeQuestionReports(draft: AppData, predicate: (r: QuestionReport) => boolean) {
+  if (!draft.preferences?.questionReports?.length) return;
+  draft.preferences.questionReports = draft.preferences.questionReports.filter(r => !predicate(r));
+}
+
+const REPORT_QUICK_TAGS = [
+  'Sai đề / code',
+  'Sai đáp án đúng',
+  'Sai giải thích',
+  'Lỗi hiển thị / công thức',
+];
+
+function showReportQuestionDialog(state: ReportDialogState) {
+  activeReportDialog = state;
+  const existing = findQuestionReport(state.subjectId, state.questionId);
+  const quickChips = REPORT_QUICK_TAGS.map(tag =>
+    `<button type="button" class="report-quick-chip" data-action="report-quick-tag" data-tag="${esc(tag)}">${esc(tag)}</button>`
+  ).join('');
+  const body = `<div class="report-dialog-body">
+    <div class="report-context-card">
+      <div class="report-context-meta">
+        ${state.questionNumber ? `<strong>Câu ${state.questionNumber}</strong>` : ''}
+        <span class="tag">${esc(state.topic)}</span>
+        ${state.groupTitle ? `<span class="tag tag-group">Nhóm: ${esc(state.groupTitle)}</span>` : state.groupId ? '<span class="tag tag-group">Nhóm đề chung</span>' : ''}
+        ${state.sourceLabel ? `<span class="meta">· ${esc(state.sourceLabel)}</span>` : ''}
+      </div>
+      <p class="report-context-excerpt">${esc(state.excerpt)}</p>
+    </div>
+    <div class="report-quick-row" aria-label="Gợi ý lỗi thường gặp">${quickChips}</div>
+    <label class="report-note-field">
+      <span>Mô tả ngắn lỗi <em class="report-optional">(không bắt buộc)</em></span>
+      <textarea id="report-note" rows="3" maxlength="500" placeholder="VD: Sai code dòng 8, đáp án B mới đúng, thiếu điều kiện đề…">${esc(existing?.note ?? '')}</textarea>
+    </label>
+    <p class="hint">Có thể để trống rồi bấm Lưu ngay — câu hỏi sẽ nằm trong mục <strong>Câu bị báo lỗi</strong> ở Ngân hàng để mở sửa sau.</p>
+    <div id="modal-error" role="alert"></div>
+  </div>`;
+  const footer = `<div class="report-dialog-footer">
+    <div class="report-footer-left">
+      ${existing ? button('clear-question-report', 'Gỡ báo lỗi', 'danger') : ''}
+    </div>
+    <div class="report-footer-right">
+      ${button('close-dialog', 'Hủy')}
+      ${button('save-question-report', existing ? 'Cập nhật báo lỗi' : 'Lưu báo lỗi', 'primary')}
+    </div>
+  </div>`;
+  showDialog(existing ? 'Chỉnh sửa báo lỗi câu hỏi' : 'Báo lỗi câu hỏi', body, footer, false);
+  const dialog = document.querySelector('dialog.modal');
+  dialog?.classList.add('report-question-dialog');
+  const noteEl = dialog?.querySelector<HTMLTextAreaElement>('#report-note');
+  if (noteEl) {
+    noteEl.focus();
+    noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length);
+    noteEl.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        dialog?.querySelector<HTMLButtonElement>('[data-action="save-question-report"]')?.click();
+      }
+    });
+  }
+}
+
+function showReportedQuestionsDialog() {
+  const subject = currentSubject();
+  if (!subject) throw new Error('Chưa chọn môn học.');
+  const items = resolveSubjectReports(subject);
+  const listHtml = items.length
+    ? `<div class="reported-summary-bar">
+        <span><strong>${items.length}</strong> câu hỏi đang chờ sửa · Môn: <strong>${esc(subject.name)}</strong></span>
+        <span class="hint">Bấm <strong>Mở sửa</strong> để mở trực tiếp workspace chỉnh sửa câu hỏi (hoặc cả nhóm đề chung).</span>
+      </div>
+      <div class="reported-list">${items.map(item => {
+        const { report, question: q, location, numberInSource, examSet } = item;
+        const sourceBadge = location === 'examSet' && examSet
+          ? `<span class="tag reported-source-tag" title="Câu hỏi thuộc mã đề ${esc(examSet.name)}">Đề: ${esc(examSet.name)}</span>`
+          : `<span class="tag">Ngân hàng · Câu #${numberInSource}</span>`;
+        const groupBadge = q.group?.id
+          ? `<span class="tag tag-group">Nhóm${q.group.title ? `: ${esc(q.group.title)}` : ' đề chung'}</span>`
+          : '';
+        const noteHtml = report.note.trim()
+          ? `<div class="reported-note-box">${icon('alert')}<div class="reported-note-text">${esc(report.note.trim()).replace(/\r?\n/g, '<br>')}</div></div>`
+          : `<div class="reported-note-box is-empty">${icon('alert')}<div class="reported-note-text">Chưa nhập ghi chú chi tiết.</div></div>`;
+        const qPreview = excerpt(plainTextFromHtml(q.question) || q.question, 160);
+        return `<article class="reported-card">
+          <div class="reported-card-head">
+            <div class="reported-card-meta">
+              ${sourceBadge}
+              <span class="tag">${esc(q.topic)}</span>
+              <span class="tag difficulty-${q.difficulty}">${difficultyNames[q.difficulty]}</span>
+              ${groupBadge}
+            </div>
+            <span class="meta reported-time">${date(report.updatedAt || report.reportedAt)}</span>
+          </div>
+          ${noteHtml}
+          <p class="reported-q-preview">${esc(qPreview)}</p>
+          <div class="reported-card-actions">
+            ${button('edit-report-note', 'Sửa ghi chú', 'text', `data-id="${esc(q.id)}"`)}
+            ${button('resolve-reported-question', `${icon('check')} Đã xong`, 'secondary', `data-id="${esc(q.id)}" title="Đánh dấu đã xử lý và gỡ khỏi danh sách báo lỗi"`)}
+            ${button('edit-reported-question', `${icon('editSquare')} Mở sửa`, 'primary', `data-id="${esc(q.id)}"`)}
+          </div>
+        </article>`;
+      }).join('')}</div>`
+    : `<div class="reported-empty">${emptyState('Chưa có câu hỏi nào bị báo lỗi', 'Khi làm bài hoặc xem lại kết quả, bấm nút “Báo lỗi” ở góc trên câu hỏi để lưu nhanh các câu sai đề, sai code hoặc sai đáp án vào đây.', '')}</div>`;
+  showDialog('Câu bị báo lỗi', `<div class="reported-dialog-body">${listHtml}<div id="modal-error" role="alert"></div></div>`, button('close-dialog', 'Đóng', 'secondary'), true);
+  document.querySelector('dialog.modal')?.classList.add('reported-dialog');
+}
+
 function paletteButtonMarkup(a: Attempt, i: number, currentIndex: number, review: boolean): string {
   const isAnswered = a.answers[i] !== null;
+  const isReported = !!findQuestionReport(a.subjectId, a.questions[i].id);
   const stateClass = review || a.mode === 'practice'
     ? !isAnswered ? 'blank' : a.answers[i] === a.questions[i].answer ? 'correct' : 'incorrect'
     : '';
   const statusLabel = isAnswered
     ? (review || a.mode === 'practice' ? (a.answers[i] === a.questions[i].answer ? ', trả lời đúng' : ', trả lời sai') : ', đã trả lời')
     : ', chưa trả lời';
-  return `<button data-action="jump" data-index="${i}" class="palette-item ${isAnswered ? 'answered' : ''} ${stateClass} ${i === currentIndex ? 'current' : ''}" aria-label="Câu ${i + 1}${statusLabel}${a.flags[i] ? ', đã đánh dấu' : ''}" ${i === currentIndex ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}</button>`;
+  return `<button data-action="jump" data-index="${i}" class="palette-item ${isAnswered ? 'answered' : ''} ${stateClass} ${i === currentIndex ? 'current' : ''}${isReported ? ' is-reported' : ''}" aria-label="Câu ${i + 1}${statusLabel}${a.flags[i] ? ', đã đánh dấu' : ''}${isReported ? ', đã báo lỗi' : ''}" ${i === currentIndex ? 'aria-current="step"' : ''}>${i + 1}${a.flags[i] ? '<span class="palette-flag" aria-hidden="true">⚑</span>' : ''}${isReported ? '<span class="palette-reported" aria-hidden="true" title="Đã báo lỗi">!</span>' : ''}</button>`;
 }
 
 function renderPaletteMarkup(a: Attempt, visible: number[], currentIndex: number, review: boolean): string {
@@ -3228,13 +3606,42 @@ function examView(review: boolean): string {
     }).join('')}</div>`
     : '';
 
-  const paletteEdgeTab = `<button type="button" class="exam-edge-tab exam-edge-right${paletteCollapsed ? '' : ' is-open'}" data-action="toggle-palette" title="${paletteCollapsed ? `Hiện tiến độ làm bài (${s.answered}/${a.questions.length})` : 'Thu gọn tiến độ làm bài'}" aria-label="${paletteCollapsed ? 'Hiện tiến độ làm bài' : 'Thu gọn tiến độ làm bài'}" aria-expanded="${!paletteCollapsed}">${icon('chevronLeft')}</button>`;
+  const layoutLocked = !review && isExamLayoutLocked();
+  const lockTip = 'Đang khóa bố cục để giữ đúng vị trí ghi chú — bấm Ẩn ghi chú để chỉnh bố cục';
+
+  const paletteEdgeTab = `<button type="button" class="exam-edge-tab exam-edge-right${paletteCollapsed ? '' : ' is-open'}${layoutLocked ? ' is-locked' : ''}" data-action="toggle-palette" title="${layoutLocked ? lockTip : (paletteCollapsed ? `Hiện tiến độ làm bài (${s.answered}/${a.questions.length})` : 'Thu gọn tiến độ làm bài')}" aria-label="${paletteCollapsed ? 'Hiện tiến độ làm bài' : 'Thu gọn tiến độ làm bài'}" aria-expanded="${!paletteCollapsed}"${layoutLocked ? ' disabled' : ''}>${icon('chevronLeft')}</button>`;
 
   const passageToggleBtn = group
-    ? `<button type="button" class="passage-toggle-btn" data-action="toggle-passage" title="${passageCollapsed ? `Hiện đề bài chung (${esc(groupRangeLabel)})` : 'Thu gọn đề bài chung'}" aria-label="${passageCollapsed ? 'Hiện đề bài chung' : 'Thu gọn đề bài chung'}" aria-expanded="${!passageCollapsed}"><span class="pt-icon pt-icon-open">${icon('tocList')}</span><span class="pt-icon pt-icon-close">${icon('chevronLeft')}</span></button>`
+    ? `<button type="button" class="passage-toggle-btn${layoutLocked ? ' is-locked' : ''}" data-action="toggle-passage" title="${layoutLocked ? lockTip : (passageCollapsed ? `Hiện đề bài chung (${esc(groupRangeLabel)})` : 'Thu gọn đề bài chung')}" aria-label="${passageCollapsed ? 'Hiện đề bài chung' : 'Thu gọn đề bài chung'}" aria-expanded="${!passageCollapsed}"${layoutLocked ? ' disabled' : ''}><span class="pt-icon pt-icon-open">${icon('tocList')}</span><span class="pt-icon pt-icon-close">${icon('chevronLeft')}</span></button>`
     : '';
 
-  const questionInnerHtml = `<div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${group ? `<span class="tag tag-group">Nhóm · ${groupPos + 1}/${groupIndices.length}</span>` : ''}${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', 'aria-label="Giảm cỡ chữ"')}${button('font-larger', 'A+', 'icon-button', 'aria-label="Tăng cỡ chữ"')}${button('check-question-duplicate', 'Trùng lặp', 'flag-button', 'title="Kiểm tra & so sánh câu trùng lặp trong ngân hàng"')}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
+  const currentReport = findQuestionReport(a.subjectId, q.id);
+  const reportTip = currentReport
+    ? (currentReport.note.trim() ? `Đã báo lỗi: ${currentReport.note.trim()} — Bấm để sửa hoặc gỡ` : 'Đã báo lỗi câu này — Bấm để thêm ghi chú hoặc gỡ')
+    : 'Báo lỗi nhập liệu / sai đề cho câu hỏi này';
+  const reportBtn = button(
+    'report-question',
+    `${icon('alert')}<span>${currentReport ? 'Đã báo lỗi' : 'Báo lỗi'}</span>`,
+    currentReport ? 'flag-button report-button reported' : 'flag-button report-button',
+    `title="${esc(reportTip)}" aria-pressed="${!!currentReport}"`,
+  );
+
+  const qHasNote = !review && hasAnyNoteContent(a.notes?.[q.id]);
+  const noteBtn = !review ? button(
+    'toggle-note-mode',
+    `${icon('editSquare')}<span>${noteModeActive ? 'Đang ghi chú' : 'Ghi chú'}</span>${qHasNote ? '<i class="note-btn-dot" aria-hidden="true"></i>' : ''}`,
+    `flag-button note-mode-button${noteModeActive ? ' is-active' : ''}${qHasNote ? ' has-notes' : ''}`,
+    `title="${noteModeActive ? 'Khóa ghi chú để chọn đáp án bình thường' : 'Mở chế độ ghi chú / tạo textbox trên câu hỏi'}" aria-pressed="${noteModeActive}"`,
+  ) : '';
+  const noteVisBtn = qHasNote ? button(
+    'toggle-notes-visibility',
+    notesHidden ? icon('eyeOff') : icon('eye'),
+    `icon-button note-vis-button${notesHidden ? '' : ' is-on'}`,
+    `title="${notesHidden ? 'Hiện ghi chú của câu này' : 'Ẩn ghi chú để mở khóa chỉnh bố cục'}" aria-label="${notesHidden ? 'Hiện ghi chú' : 'Ẩn ghi chú'}" aria-pressed="${!notesHidden}"`,
+  ) : '';
+
+  const fontBtnAttrs = layoutLocked ? ` disabled title="${esc(lockTip)}"` : '';
+  const questionInnerHtml = `<div class="question-top"><div class="question-meta"><strong>Câu ${index + 1}<span class="meta"> / ${a.questions.length}</span></strong>${group ? `<span class="tag tag-group">Nhóm · ${groupPos + 1}/${groupIndices.length}</span>` : ''}${questionTags(q)}</div><div class="question-tools">${button('font-smaller', 'A−', 'icon-button', `aria-label="Giảm cỡ chữ"${fontBtnAttrs}`)}${button('font-larger', 'A+', 'icon-button', `aria-label="Tăng cỡ chữ"${fontBtnAttrs}`)}${noteBtn}${noteVisBtn}${button('check-question-duplicate', 'Trùng lặp', 'flag-button', 'title="Kiểm tra & so sánh câu trùng lặp trong ngân hàng"')}${reportBtn}${!review ? button('flag', `${icon('flag')}<span>${a.flags[index] ? 'Đã đánh dấu' : 'Đánh dấu'}</span>`, a.flags[index] ? 'flag-button marked' : 'flag-button', `aria-pressed="${a.flags[index]}"`) : ''}</div></div>
     ${groupSubNav}
     ${questionBody({ ...q, dynamic: undefined })}
     <div class="answer-list" role="group" aria-label="Các đáp án">${q.options.map((option, i) => {
@@ -3261,15 +3668,17 @@ function examView(review: boolean): string {
             </div>
           </div>
         </aside>
-        <div class="passage-resizer" role="separator" aria-orientation="vertical" aria-label="Kéo để chỉnh chiều ngang đề bài chung" title="Kéo để chỉnh chiều ngang · Nhấp đúp để đặt lại"></div>
+        <div class="passage-resizer${layoutLocked ? ' is-locked' : ''}" role="separator" aria-orientation="vertical" aria-label="Kéo để chỉnh chiều ngang đề bài chung" title="${layoutLocked ? lockTip : 'Kéo để chỉnh chiều ngang · Nhấp đúp để đặt lại'}"></div>
         <section class="question-pane question-panel">${questionInnerHtml}</section>
       </div>`
     : `<section class="panel question-panel">${questionInnerHtml}</section>`;
 
-  return `${paletteEdgeTab}<div class="exam-workspace${paletteCollapsed ? '' : ' palette-open'}"><div class="exam-topline"><div>${button('leave-exam', `${review ? reviewBackLabel() : 'Lưu và thoát'}`, 'text')}<span class="divider"></span><span class="exam-subject" title="${esc(a.subject)}">${esc(a.subject)}</span><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span></div>${review ? `<div class="exam-topline-right"><span class="meta">${date(a.submittedAt!)}</span></div>` : ''}</div>
+  const paletteExamMeta = `<div class="palette-exam-meta"><div class="palette-exam-title" title="${esc(a.subject)}">${esc(a.subject)}</div><div class="palette-exam-tags"><span class="tag">${a.mode === 'exam' ? 'Thi thử' : 'Luyện tập'}</span>${review && a.submittedAt ? `<span class="meta">${date(a.submittedAt)}</span>` : ''}</div></div>`;
+
+  return `${paletteEdgeTab}<div class="exam-workspace${paletteCollapsed ? '' : ' palette-open'}">
     ${review ? `<section class="result-banner"><div class="result-score"><strong>${s.score.toFixed(1)}</strong><span>/ 10 điểm</span></div><div class="result-stats"><div><strong>${s.correct}</strong><span>Đúng</span></div><div><strong>${s.wrong}</strong><span>Sai</span></div><div><strong>${s.blank}</strong><span>Bỏ trống</span></div><div><strong>${duration(a.submittedAt! - a.startedAt)}</strong><span>Thời gian</span></div></div>${s.wrong || s.blank ? button('retry-attempt', s.wrong ? 'Luyện lại câu sai' : 'Luyện lại câu bỏ trống', 'secondary', `data-id="${esc(a.id)}"`) : ''}</section>` : ''}
     <div class="exam-layout${group ? ' has-group' : ''}">${mainContentHtml}</div></div>
-    <aside class="panel palette-panel palette-drawer${paletteCollapsed ? ' is-collapsed' : ''}" aria-hidden="${paletteCollapsed}"><details class="palette-details" open><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content"><div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${renderPaletteMarkup(a, visible, index, review)}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
+    <aside class="panel palette-panel palette-drawer${paletteCollapsed ? ' is-collapsed' : ''}" aria-hidden="${paletteCollapsed}"><details class="palette-details" open><summary>Danh sách câu <span>${s.answered}/${a.questions.length}</span></summary><div class="palette-content">${paletteExamMeta}<div class="palette-heading"><h2>Tiến độ làm bài</h2><span>${s.answered}/${a.questions.length}</span></div><div class="progress-track"><div style="width:${s.answered / a.questions.length * 100}%"></div></div><div class="palette-filters">${[['all', 'Tất cả'], [review ? 'wrong' : 'blank', review ? 'Câu sai' : 'Chưa làm'], [review ? 'blank' : 'flagged', review ? 'Bỏ trống' : 'Đánh dấu']].map(([key, label]) => `<button data-action="palette-filter" data-value="${key}" class="${questionFilter === key ? 'active' : ''}" aria-pressed="${questionFilter === key}">${label}</button>`).join('')}</div><div class="question-palette">${renderPaletteMarkup(a, visible, index, review)}</div><div class="palette-legend">${review || a.mode === 'practice' ? '<span><i class="legend correct"></i>Đúng</span><span><i class="legend incorrect"></i>Sai</span>' : '<span><i class="legend answered"></i>Đã làm</span>'}<span><i class="legend current"></i>Đang xem</span><span>⚑ Đánh dấu</span></div>
     ${!review ? `${button('submit', 'Nộp bài', 'primary full')}<p class="save-status">${icon('check')} Đã lưu ${dataLocation}</p>` : `<div class="result-navigation">${button('home', 'Về trang chủ', 'primary full')}${reviewReturn === 'history' ? button('go-history', reviewBackLabel(), 'secondary full') : ''}</div>`}</div></details></aside>`;
 }
 
@@ -3922,10 +4331,12 @@ function isDraftSubFilled(sub: DraftSubQuestion): boolean {
 function renderEditorSubBar() {
   const bar = document.querySelector<HTMLElement>('#editor-sub-bar');
   if (!bar) return;
+  const activeSubjectId = editingGroup?.subjectId ?? editingQuestion?.subjectId ?? subjectId;
   const pills = groupDraftSubs.map((sub, idx) => {
     const active = idx === groupActiveSubIndex;
     const filled = isDraftSubFilled(sub);
-    return `<button type="button" class="editor-sub-pill${active ? ' is-active' : ''}${filled ? ' is-filled' : ''}" data-action="editor-select-sub" data-index="${idx}" aria-pressed="${active}"><span class="editor-sub-dot" aria-hidden="true"></span><span>Câu ${idx + 1}</span></button>`;
+    const reported = !!findQuestionReport(activeSubjectId, sub.id);
+    return `<button type="button" class="editor-sub-pill${active ? ' is-active' : ''}${filled ? ' is-filled' : ''}${reported ? ' is-reported' : ''}" data-action="editor-select-sub" data-index="${idx}" aria-pressed="${active}"${reported ? ' title="Câu con này đang bị báo lỗi"' : ''}><span class="editor-sub-dot" aria-hidden="true"></span><span>Câu ${idx + 1}</span>${reported ? '<span class="editor-sub-report-mark" aria-hidden="true">!</span>' : ''}</button>`;
   }).join('');
   bar.innerHTML = `<div class="editor-sub-pills" role="tablist" aria-label="Danh sách câu hỏi con">${pills}</div>
     <div class="editor-sub-actions">
@@ -4017,9 +4428,14 @@ function injectEditorModeTabs(active: 'single' | 'group') {
   heading.insertBefore(tabs, closeBtn);
 }
 
-function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: string; groupId?: string }) {
+function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: string; groupId?: string; focusQuestionId?: string; examSetId?: string }) {
   const subject = currentSubject();
   if (!subject) throw new Error('Hãy chọn môn học.');
+
+  const targetExamSet = params.examSetId
+    ? (data.preferences?.examSets ?? []).find(es => es.id === params.examSetId && es.subjectId === subject.id)
+    : undefined;
+  const sourceQuestions = targetExamSet ? targetExamSet.questions : subject.questions;
 
   const isEditSingle = params.questionId !== undefined;
   const isEditGroup = params.groupId !== undefined;
@@ -4029,9 +4445,10 @@ function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: 
   let existingGroup: QuestionGroup | undefined;
   let initialTopic = '';
   let initialPassageHtml = '';
+  let initialSubIndex = 0;
 
   if (isEditSingle) {
-    const found = subject.questions.find(q => q.id === params.questionId);
+    const found = sourceQuestions.find(q => q.id === params.questionId);
     if (!found) throw new Error('Không tìm thấy câu hỏi.');
     originalQuestion = found;
     initialTopic = found.topic;
@@ -4045,10 +4462,10 @@ function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: 
       explanation: fields.explanation,
       vars: found.dynamic?.vars.join('\n') ?? '',
     }];
-    editingQuestion = { subjectId, id: found.id, original: structuredClone(found) };
+    editingQuestion = { subjectId, examSetId: targetExamSet?.id, id: found.id, original: structuredClone(found) };
     editingGroup = null;
   } else if (isEditGroup) {
-    const members = subject.questions
+    const members = sourceQuestions
       .filter(q => q.group?.id === params.groupId)
       .sort((a, b) => (a.group?.order ?? 0) - (b.group?.order ?? 0));
     if (!members.length) throw new Error('Không tìm thấy nhóm câu hỏi.');
@@ -4067,8 +4484,12 @@ function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: 
         vars: m.dynamic?.vars.join('\n') ?? '',
       };
     });
+    if (params.focusQuestionId) {
+      const focusIdx = groupDraftSubs.findIndex(sub => sub.id === params.focusQuestionId);
+      if (focusIdx >= 0) initialSubIndex = focusIdx;
+    }
     editingQuestion = null;
-    editingGroup = { subjectId, groupId: params.groupId!, originalIds: members.map(m => m.id) };
+    editingGroup = { subjectId, examSetId: targetExamSet?.id, groupId: params.groupId!, originalIds: members.map(m => m.id) };
   } else {
     const first = emptyDraftSub();
     groupDraftSubs = params.mode === 'group' ? [first, emptyDraftSub()] : [first];
@@ -4077,19 +4498,41 @@ function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: 
   }
 
   editorWorkspaceMode = params.mode;
-  groupActiveSubIndex = 0;
-  const activeSub = groupDraftSubs[0];
+  groupActiveSubIndex = initialSubIndex;
+  const activeSub = groupDraftSubs[groupActiveSubIndex];
   const groups = subjectGroupSummaries(subject);
   const currentGroupId = originalQuestion?.group?.id ?? '';
   const groupOptionsHtml = `<option value=""${selected('', currentGroupId)}>Không thuộc nhóm (Câu hỏi đơn)</option>`
     + groups.map(g => `<option value="${esc(g.group.id)}"${selected(g.group.id, currentGroupId)}>${esc(g.label)}</option>`).join('')
     + (isCreateNew ? `<option value="__new__">+ Tạo nhóm câu hỏi mới (Đề bài chung)…</option>` : '');
 
-  const dialogTitle = isEditSingle ? 'Sửa câu hỏi' : isEditGroup ? 'Sửa nhóm câu hỏi' : 'Thêm câu hỏi';
+  const linkedReports = groupDraftSubs
+    .map((sub, idx) => ({ idx, report: findQuestionReport(subject.id, sub.id) }))
+    .filter((entry): entry is { idx: number; report: QuestionReport } => !!entry.report);
+  const reportBannerHtml = linkedReports.length
+    ? `<div class="editor-report-banner" role="note">
+        <div class="editor-report-banner-main">
+          <div class="editor-report-banner-head">${icon('alert')}<strong>Báo lỗi đã ghi nhận${targetExamSet ? ` · Đề: ${esc(targetExamSet.name)}` : ''}</strong></div>
+          <div class="editor-report-banner-notes">${linkedReports.map(({ idx, report }) => {
+            const prefix = editorWorkspaceMode === 'group' ? `<strong>Câu con ${idx + 1}:</strong> ` : '';
+            const text = report.note.trim() ? esc(report.note.trim()).replace(/\r?\n/g, '<br>') : '<em>Chưa nhập ghi chú chi tiết.</em>';
+            return `<div class="editor-report-note-line">${prefix}${text}</div>`;
+          }).join('')}</div>
+        </div>
+        <label class="editor-resolve-report-check"><input id="editor-resolve-report" type="checkbox" checked><span>Đánh dấu đã sửa (gỡ báo lỗi) khi lưu</span></label>
+      </div>`
+    : '';
+
+  const dialogTitle = isEditSingle
+    ? (targetExamSet ? `Sửa câu hỏi · ${esc(targetExamSet.name)}` : 'Sửa câu hỏi')
+    : isEditGroup
+      ? (targetExamSet ? `Sửa nhóm câu hỏi · ${esc(targetExamSet.name)}` : 'Sửa nhóm câu hỏi')
+      : 'Thêm câu hỏi';
   const saveLabel = editorWorkspaceMode === 'group' ? `Lưu nhóm (${groupDraftSubs.length} câu)` : 'Lưu câu hỏi';
 
   showDialog(dialogTitle, `<div id="question-editor" class="editor-layout${editorWorkspaceMode === 'group' ? ' is-group-mode' : ''}">
     <div class="editor-main-col">
+      ${reportBannerHtml}
       <div class="editor-group-drawer" aria-hidden="${editorWorkspaceMode !== 'group'}">
         <div class="editor-group-drawer-inner">
           <div class="editor-group-box">
@@ -4113,7 +4556,7 @@ function openQuestionWorkspace(params: { mode: 'single' | 'group'; questionId?: 
         <label>Nhóm câu hỏi (tùy chọn)<select id="question-group-select" aria-label="Chọn nhóm câu hỏi">${groupOptionsHtml}</select></label>
       </div>
 
-      <div class="form-row rt-field"><span id="editor-question-label" class="rt-field-label">${editorWorkspaceMode === 'group' ? 'Câu hỏi con 1' : 'Câu hỏi'}</span><div id="rt-question" class="rt-surface rt-surface-main"></div></div>
+      <div class="form-row rt-field"><span id="editor-question-label" class="rt-field-label">${editorWorkspaceMode === 'group' ? `Câu hỏi con ${groupActiveSubIndex + 1}` : 'Câu hỏi'}</span><div id="rt-question" class="rt-surface rt-surface-main"></div></div>
       <fieldset class="editor-options"><legend>Đáp án · Chọn đáp án đúng</legend>${activeSub.options.map((_, index) => `<div class="editor-option"><input type="radio" name="question-answer" value="${index}"${checked(index === activeSub.answer)} aria-label="Đáp án đúng ${String.fromCharCode(65 + index)}"><span class="editor-option-letter">${String.fromCharCode(65 + index)}</span><div class="rt-surface rt-surface-option" data-rt-option="${index}" aria-label="Nội dung đáp án ${String.fromCharCode(65 + index)}"></div></div>`).join('')}</fieldset>
       <div class="form-row rt-field"><span class="rt-field-label">Giải thích</span><div id="rt-explanation" class="rt-surface rt-surface-main"></div></div>
       <div class="form-row editor-dynamic-section">
@@ -4400,10 +4843,18 @@ async function deleteQuestion(id: string, skipFutureConfirmation: boolean) {
 async function finishExam() {
   const activeId = data.active?.id;
   if (!activeId) return false;
+  if (noteLayoutTransitionTimer !== null) {
+    window.clearTimeout(noteLayoutTransitionTimer);
+    noteLayoutTransitionTimer = null;
+  }
+  noteModeActive = false;
+  notesHidden = false;
   await commit(draft => {
     const a = draft.active;
     if (!a || a.id !== activeId) return;
     a.submittedAt = a.deadline && Date.now() >= a.deadline ? a.deadline : Date.now();
+    // Release ephemeral scratch notes when the exam finishes
+    delete a.notes;
     if (!draft.history.some(old => old.id === a.id)) draft.history.push(a);
     draft.active = null;
   });
@@ -4435,8 +4886,23 @@ setInterval(async () => {
 async function navigateQuestion(index: number, fromPalette = false) {
   const a = view === 'review' ? data.history.find(a => a.id === reviewId) : data.active;
   if (!a || index < 0 || index >= a.questions.length) return;
-  if (view === 'review') reviewIndex = index;
-  else await activeChange(a => { a.current = index; });
+  if (noteLayoutTransitionTimer !== null) {
+    window.clearTimeout(noteLayoutTransitionTimer);
+    noteLayoutTransitionTimer = null;
+  }
+  noteModeActive = false;
+  if (view === 'review') {
+    reviewIndex = index;
+  } else {
+    const nextQ = a.questions[index];
+    const savedNote = nextQ ? a.notes?.[nextQ.id] : undefined;
+    if (savedNote && hasAnyNoteContent(savedNote) && savedNote.layout) {
+      notesHidden = !layoutMatchesSnapshot(savedNote.layout, !!nextQ.group?.id);
+    } else {
+      notesHidden = false;
+    }
+    await activeChange(a => { a.current = index; });
+  }
   render();
   if (!fromPalette) {
     root.querySelector<HTMLElement>('.palette-item.current')?.scrollIntoView({ block: 'nearest' });
@@ -5098,52 +5564,97 @@ async function handleAction(action: string, element: HTMLElement) {
     }
     case 'save-question': {
       requireBank();
+      const shouldResolveReport = !!document.querySelector<HTMLInputElement>('#editor-resolve-report')?.checked;
       if (editorWorkspaceMode === 'group') {
         if (!editingGroup) return;
-        const { subjectId: target, groupId: existingGid } = editingGroup;
+        const { subjectId: target, groupId: existingGid, examSetId, originalIds } = editingGroup;
         const built = collectUnifiedGroupQuestions();
+        const replaceGroupInList = (list: Question[], gid: string, nextItems: Question[]) => {
+          const oldById = new Map(list.filter(q => q.group?.id === gid).map(q => [q.id, q]));
+          const firstIdx = list.findIndex(q => q.group?.id === gid);
+          const preserved = nextItems.map(q => {
+            const old = oldById.get(q.id);
+            return old?.storageKey ? { ...q, storageKey: old.storageKey } : structuredClone(q);
+          });
+          const filtered = list.filter(q => q.group?.id !== gid);
+          if (firstIdx >= 0) filtered.splice(firstIdx, 0, ...preserved);
+          else filtered.push(...preserved);
+          return filtered;
+        };
         await commit(draft => {
           const subject = subjectById(draft, target);
-          if (existingGid) {
-            const oldById = new Map(subject.questions.filter(q => q.group?.id === existingGid).map(q => [q.id, q]));
-            const firstIdx = subject.questions.findIndex(q => q.group?.id === existingGid);
-            const preserved = built.map(q => {
-              const old = oldById.get(q.id);
-              return old?.storageKey ? { ...q, storageKey: old.storageKey } : q;
-            });
-            subject.questions = subject.questions.filter(q => q.group?.id !== existingGid);
-            if (firstIdx >= 0) subject.questions.splice(firstIdx, 0, ...preserved);
-            else subject.questions.push(...preserved);
+          if (examSetId) {
+            const set = draft.preferences?.examSets?.find(es => es.id === examSetId && es.subjectId === target);
+            if (!set) throw new Error('Mã đề không còn tồn tại.');
+            if (existingGid) {
+              set.questions = replaceGroupInList(set.questions, existingGid, built);
+              if (subject.questions.some(q => q.group?.id === existingGid)) {
+                subject.questions = replaceGroupInList(subject.questions, existingGid, built);
+                subject.updatedAt = Date.now();
+              }
+            } else {
+              set.questions.push(...built);
+            }
+          } else if (existingGid) {
+            subject.questions = replaceGroupInList(subject.questions, existingGid, built);
+            subject.updatedAt = Date.now();
           } else {
             subject.questions.push(...built);
+            subject.updatedAt = Date.now();
           }
-          subject.updatedAt = Date.now();
+          if (shouldResolveReport) {
+            const resolvedIds = new Set([...originalIds, ...built.map(q => q.id)]);
+            removeQuestionReports(draft, r => r.subjectId === target && resolvedIds.has(r.questionId));
+          }
         });
         editingQuestion = null; editingGroup = null; previews.clear(); closeDialog(); render();
-        notify(existingGid ? `Đã cập nhật nhóm (${built.length} câu).` : `Đã thêm nhóm câu hỏi (${built.length} câu).`);
+        notify(shouldResolveReport
+          ? `Đã cập nhật nhóm (${built.length} câu) và gỡ báo lỗi.`
+          : existingGid ? `Đã cập nhật nhóm (${built.length} câu).` : `Đã thêm nhóm câu hỏi (${built.length} câu).`);
         break;
       }
       if (!editingQuestion) return;
-      const { original, subjectId: target } = editingQuestion;
+      const { original, subjectId: target, examSetId } = editingQuestion;
       const question = editorQuestion();
       await commit(draft => {
         const subject = subjectById(draft, target);
-        if (original) {
+        if (examSetId) {
+          const set = draft.preferences?.examSets?.find(es => es.id === examSetId && es.subjectId === target);
+          if (!set) throw new Error('Mã đề không còn tồn tại.');
+          if (original) {
+            const idx = set.questions.findIndex(q => q.id === original.id);
+            if (idx < 0) throw new Error('Câu hỏi trong mã đề đã bị xóa.');
+            set.questions[idx] = structuredClone(question);
+            const bankIdx = subject.questions.findIndex(q => q.id === original.id);
+            if (bankIdx >= 0) {
+              const bankCopy = structuredClone(question);
+              if (subject.questions[bankIdx].storageKey) bankCopy.storageKey = subject.questions[bankIdx].storageKey;
+              subject.questions[bankIdx] = bankCopy;
+              subject.updatedAt = Date.now();
+            }
+          } else set.questions.push(question);
+        } else if (original) {
           const index = subject.questions.findIndex(q => original.storageKey ? q.storageKey === original.storageKey : q.id === original.id);
           if (index < 0) throw new Error('Câu hỏi đã bị xóa.');
           if (JSON.stringify(subject.questions[index]) !== JSON.stringify(original)) throw new Error('Câu hỏi đã thay đổi ở cửa sổ khác. Hãy mở lại để sửa.');
           if (original.storageKey) question.storageKey = original.storageKey;
           subject.questions[index] = question;
-        } else subject.questions.push(question);
-        subject.updatedAt = Date.now();
+          subject.updatedAt = Date.now();
+        } else {
+          subject.questions.push(question);
+          subject.updatedAt = Date.now();
+        }
+        if (shouldResolveReport) {
+          removeQuestionReports(draft, r => r.subjectId === target && r.questionId === question.id);
+        }
       });
       editingQuestion = null; editingGroup = null; previews.clear(); closeDialog();
-      if (original) render();
+      if (original || examSetId) render();
       else openIssueQuestion({
         subjectId: target, subjectName: currentSubject()!.name, questionId: question.id,
         topic: question.topic, excerpt: excerpt(question.question), reason: '',
       }, false);
-      notify('Đã lưu câu hỏi.'); break;
+      notify(shouldResolveReport ? 'Đã lưu câu hỏi và gỡ báo lỗi.' : 'Đã lưu câu hỏi.'); break;
     }
     case 'import': requireBank(); importDialog(); break;
     case 'import-file': requireBank(); importDialog(); await pickAndLoadImportFiles(); break;
@@ -5301,6 +5812,7 @@ async function handleAction(action: string, element: HTMLElement) {
       render(); break;
     }
     case 'toggle-passage': {
+      if (isExamLayoutLocked()) break;
       passageCollapsed = !passageCollapsed;
       const split = root.querySelector<HTMLElement>('.exam-split-card');
       const pane = split?.querySelector<HTMLElement>('.passage-pane');
@@ -5319,6 +5831,7 @@ async function handleAction(action: string, element: HTMLElement) {
       break;
     }
     case 'toggle-palette': {
+      if (isExamLayoutLocked()) break;
       paletteCollapsed = !paletteCollapsed;
       const drawer = root.querySelector<HTMLElement>('.palette-drawer');
       const workspace = root.querySelector<HTMLElement>('.exam-workspace');
@@ -5337,6 +5850,25 @@ async function handleAction(action: string, element: HTMLElement) {
       break;
     }
     case 'flag': { const current = data.active?.current; if (current !== undefined) await activeChange(a => { a.flags[current] = !a.flags[current]; }); render(); break; }
+    case 'toggle-note-mode': {
+      if (noteModeActive) {
+        noteModeActive = false;
+        render();
+      } else {
+        enterNotesWithTransition('edit');
+      }
+      break;
+    }
+    case 'toggle-notes-visibility': {
+      if (notesHidden) {
+        enterNotesWithTransition('view');
+      } else {
+        notesHidden = true;
+        noteModeActive = false;
+        render();
+      }
+      break;
+    }
     case 'open-dup-compare': {
       const subject = currentSubject();
       if (!subject) throw new Error('Chưa chọn môn học.');
@@ -5361,6 +5893,139 @@ async function handleAction(action: string, element: HTMLElement) {
       }
       dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
       showDupCompareDialog();
+      break;
+    }
+    case 'report-question': {
+      const attempt = view === 'review' ? data.history.find(a => a.id === reviewId) : data.active;
+      if (!attempt) break;
+      const idx = view === 'review' ? reviewIndex : attempt.current;
+      const currentQ = attempt.questions[idx];
+      const subject = data.subjects.find(s => s.id === attempt.subjectId);
+      if (!currentQ || !subject) throw new Error('Không tìm thấy môn học gốc để lưu báo lỗi.');
+      const matchedSet = detectAttemptExamSet(attempt, currentQ.id);
+      const inBank = subject.questions.some(q => q.id === currentQ.id);
+      showReportQuestionDialog({
+        subjectId: subject.id,
+        questionId: currentQ.id,
+        groupId: currentQ.group?.id,
+        examSetId: matchedSet?.id,
+        questionNumber: idx + 1,
+        topic: currentQ.topic,
+        excerpt: excerpt(plainTextFromHtml(currentQ.question) || currentQ.question, 140),
+        groupTitle: currentQ.group?.title,
+        sourceLabel: matchedSet && !inBank ? `Đề: ${matchedSet.name}` : undefined,
+      });
+      break;
+    }
+    case 'report-quick-tag': {
+      const tag = (element.dataset.tag ?? '').trim();
+      const noteEl = document.querySelector<HTMLTextAreaElement>('#report-note');
+      if (!tag || !noteEl) break;
+      const current = noteEl.value.trim();
+      if (!current) noteEl.value = tag;
+      else if (!current.toLocaleLowerCase('vi').includes(tag.toLocaleLowerCase('vi'))) {
+        noteEl.value = `${current}; ${tag}`;
+      }
+      noteEl.focus();
+      noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length);
+      break;
+    }
+    case 'save-question-report': {
+      if (!activeReportDialog) break;
+      const note = (document.querySelector<HTMLTextAreaElement>('#report-note')?.value ?? '').trim();
+      const target = activeReportDialog;
+      const existed = !!findQuestionReport(target.subjectId, target.questionId);
+      await commit(draft => {
+        upsertQuestionReport(draft, {
+          subjectId: target.subjectId,
+          questionId: target.questionId,
+          groupId: target.groupId,
+          examSetId: target.examSetId,
+          note,
+        });
+      });
+      activeReportDialog = null;
+      closeDialog();
+      render();
+      if (target.returnToReportedList) {
+        showReportedQuestionsDialog();
+      }
+      notify(existed ? 'Đã cập nhật ghi chú báo lỗi.' : 'Đã báo lỗi câu hỏi — xem lại trong mục “Câu bị báo lỗi” ở Ngân hàng.');
+      break;
+    }
+    case 'clear-question-report': {
+      if (!activeReportDialog) break;
+      const target = activeReportDialog;
+      await commit(draft => {
+        removeQuestionReports(draft, r => r.subjectId === target.subjectId && r.questionId === target.questionId);
+      });
+      activeReportDialog = null;
+      closeDialog();
+      render();
+      if (target.returnToReportedList) {
+        showReportedQuestionsDialog();
+      }
+      notify('Đã gỡ báo lỗi cho câu hỏi này.');
+      break;
+    }
+    case 'open-reported-questions': {
+      requireBank();
+      showReportedQuestionsDialog();
+      break;
+    }
+    case 'edit-report-note': {
+      requireBank();
+      const subject = currentSubject();
+      if (!subject) throw new Error('Chưa chọn môn học.');
+      const item = resolveSubjectReports(subject).find(r => r.question.id === id);
+      if (!item) { showReportedQuestionsDialog(); break; }
+      showReportQuestionDialog({
+        subjectId: subject.id,
+        questionId: item.question.id,
+        groupId: item.question.group?.id,
+        examSetId: item.examSet?.id,
+        questionNumber: item.numberInSource,
+        topic: item.question.topic,
+        excerpt: excerpt(plainTextFromHtml(item.question.question) || item.question.question, 140),
+        groupTitle: item.question.group?.title,
+        sourceLabel: item.examSet ? `Đề: ${item.examSet.name}` : 'Ngân hàng',
+        returnToReportedList: true,
+      });
+      break;
+    }
+    case 'resolve-reported-question': {
+      requireBank();
+      const subject = currentSubject();
+      if (!subject) throw new Error('Chưa chọn môn học.');
+      await commit(draft => {
+        removeQuestionReports(draft, r => r.subjectId === subject.id && r.questionId === id);
+      });
+      render();
+      showReportedQuestionsDialog();
+      notify('Đã đánh dấu xử lý và gỡ khỏi danh sách báo lỗi.');
+      break;
+    }
+    case 'edit-reported-question': {
+      requireBank();
+      const subject = currentSubject();
+      if (!subject) throw new Error('Chưa chọn môn học.');
+      const item = resolveSubjectReports(subject).find(r => r.question.id === id);
+      if (!item) throw new Error('Không tìm thấy câu hỏi bị báo lỗi.');
+      closeDialog();
+      if (item.question.group?.id) {
+        openQuestionWorkspace({
+          mode: 'group',
+          groupId: item.question.group.id,
+          focusQuestionId: item.question.id,
+          examSetId: item.examSet?.id,
+        });
+      } else {
+        openQuestionWorkspace({
+          mode: 'single',
+          questionId: item.question.id,
+          examSetId: item.examSet?.id,
+        });
+      }
       break;
     }
     case 'dup-toggle-highlight': {
@@ -5444,6 +6109,12 @@ async function handleAction(action: string, element: HTMLElement) {
         'confirm-discard-attempt', 'Bỏ bài', `data-id="${esc(data.active.id)}"`, true);
       break;
     case 'confirm-discard-attempt': {
+      if (noteLayoutTransitionTimer !== null) {
+        window.clearTimeout(noteLayoutTransitionTimer);
+        noteLayoutTransitionTimer = null;
+      }
+      noteModeActive = false;
+      notesHidden = false;
       let discarded = false;
       await commit(draft => {
         discarded = draft.active?.id === id;
@@ -5889,7 +6560,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'ui-scale-down': stepUiScale(-1); break;
     case 'ui-scale-up': stepUiScale(1); break;
     case 'ui-scale-reset': await setUiScale(100, true); break;
-    case 'font-smaller': case 'font-larger': fontSize = Math.max(16, Math.min(24, fontSize + (action === 'font-larger' ? 1 : -1))); setPreference('font-size', String(fontSize)); applyTheme(); break;
+    case 'font-smaller': case 'font-larger': if (isExamLayoutLocked()) break; fontSize = Math.max(16, Math.min(24, fontSize + (action === 'font-larger' ? 1 : -1))); setPreference('font-size', String(fontSize)); applyTheme(); break;
   }
 }
 let pendingRestore: AppData | null = null;

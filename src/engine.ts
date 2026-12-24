@@ -637,7 +637,7 @@ export function validateBackup(input: unknown): AppData {
     // Snapshot strings are already interpolated. Templates are retained for optional future practice.
     const questions = normalizeQuestions(a.questions.map(q => ({ ...q, dynamic: undefined })), undefined, false);
     if (!Array.isArray(a.answers) || a.answers.length !== questions.length || a.answers.some((v, i) => v !== null && (!Number.isInteger(v) || v < 0 || v >= questions[i].options.length)) || !Array.isArray(a.flags) || a.flags.length !== questions.length || a.flags.some(v => typeof v !== 'boolean') || !Number.isInteger(a.current) || a.current < 0 || a.current >= questions.length) throw new Error('Đáp án hoặc vị trí câu trong bản sao lưu không hợp lệ.');
-    return { id: a.id, subject: a.subject, subjectId: a.subjectId, mode: a.mode, startedAt: a.startedAt, deadline: a.deadline, ...(submitted ? { submittedAt: a.submittedAt } : {}), questions, answers: a.answers, flags: a.flags, current: a.current };
+    return { id: a.id, subject: a.subject, subjectId: a.subjectId, mode: a.mode, startedAt: a.startedAt, deadline: a.deadline, ...(submitted ? { submittedAt: a.submittedAt } : {}), questions, answers: a.answers, flags: a.flags, current: a.current, ...(a.notes && typeof a.notes === 'object' ? { notes: a.notes } : {}) };
   }
   const history = data.history.map(a => attempt(a, true));
   if (new Set(history.map(a => a.id)).size !== history.length) throw new Error('Lịch sử có lượt làm trùng ID.');
