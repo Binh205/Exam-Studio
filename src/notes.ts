@@ -351,16 +351,16 @@ function computeCurveControlPx(x1: number, y1: number, x2: number, y2: number, b
   return { cx, cy, mx: apexX, my: apexY };
 }
 
-function hitTestStroke(stroke: NoteStroke, px: number, py: number, w: number, h: number, radius: number): boolean {
+function hitTestStroke(stroke: NoteStroke, px: number, py: number, w: number, radius: number): boolean {
   const threshold = radius + (stroke.tool === 'highlighter' ? stroke.size * 1.6 : stroke.size * 0.6);
   for (let i = 0; i < stroke.points.length; i++) {
     const x1 = (stroke.points[i][0] / 100) * w;
-    const y1 = (stroke.points[i][1] / 100) * h;
+    const y1 = stroke.points[i][1];
     if (i === 0) {
       if (Math.hypot(px - x1, py - y1) <= threshold) return true;
     } else {
       const x0 = (stroke.points[i - 1][0] / 100) * w;
-      const y0 = (stroke.points[i - 1][1] / 100) * h;
+      const y0 = stroke.points[i - 1][1];
       if (distToSegment(px, py, x0, y0, x1, y1) <= threshold) return true;
     }
   }
@@ -371,12 +371,11 @@ function resolveShapePx(
   shape: NoteShape,
   overlay: HTMLElement,
   w: number,
-  h: number,
 ): { x1: number; y1: number; x2: number; y2: number } {
   const x2 = (shape.x2 / 100) * w;
-  const y2 = (shape.y2 / 100) * h;
+  const y2 = shape.y2;
   let x1 = (shape.x1 / 100) * w;
-  let y1 = (shape.y1 / 100) * h;
+  let y1 = shape.y1;
 
   if (shape.startBind && isConnectorKind(shape.kind)) {
     const boxEl = overlay.querySelector<HTMLElement>(`.note-textbox[data-box-id="${CSS.escape(shape.startBind.boxId)}"]`);
@@ -413,10 +412,9 @@ function hitTestShape(
   px: number,
   py: number,
   w: number,
-  h: number,
   radius: number,
 ): boolean {
-  const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w, h);
+  const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w);
   const tol = radius + shape.size * 0.7;
   if (shape.kind === 'line' || shape.kind === 'arrow') {
     return distToSegment(px, py, x1, y1, x2, y2) <= tol;
@@ -467,8 +465,8 @@ function buildArrowheadPolygon(x2: number, y2: number, angle: number, sw: number
   return `<polygon points="${x2.toFixed(1)},${y2.toFixed(1)} ${ax1.toFixed(1)},${ay1.toFixed(1)} ${ax2.toFixed(1)},${ay2.toFixed(1)}" fill="${col}"/>`;
 }
 
-function buildShapeSvgMarkup(shape: NoteShape, overlay: HTMLElement, w: number, h: number, isSelected: boolean): string {
-  const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w, h);
+function buildShapeSvgMarkup(shape: NoteShape, overlay: HTMLElement, w: number, isSelected: boolean): string {
+  const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w);
   const sw = shape.size;
   const col = shape.color;
   const selOutline = isSelected ? ' class="note-shape-selected"' : '';
@@ -505,9 +503,9 @@ function buildShapeSvgMarkup(shape: NoteShape, overlay: HTMLElement, w: number, 
   return `<g${selOutline}><ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(rw / 2).toFixed(1)}" ry="${(rh / 2).toFixed(1)}" fill="none" stroke="${col}" stroke-width="${sw}"/></g>`;
 }
 
-function buildStrokeSvgMarkup(stroke: NoteStroke, w: number, h: number): string {
+function buildStrokeSvgMarkup(stroke: NoteStroke, w: number): string {
   if (!stroke.points.length) return '';
-  const pxPoints = stroke.points.map(([x, y, p]) => [(x / 100) * w, (y / 100) * h, p]);
+  const pxPoints = stroke.points.map(([x, y, p]) => [(x / 100) * w, y, p]);
   const isHi = stroke.tool === 'highlighter';
   const isPencil = stroke.tool === 'pencil';
   const outline = getStroke(pxPoints, {
@@ -645,6 +643,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
       if (data) {
         if (hasAnyNoteContent(data)) {
           data.layout ??= options.getLayoutSnapshot();
+          data.yUnit = 'px';
         } else {
           delete data.layout;
         }
@@ -699,8 +698,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
     const shape = sel.shape;
     const rect = overlay.getBoundingClientRect();
     const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
-    const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w, h);
+    const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, w);
 
     const addHandle = (kind: string, x: number, y: number, title: string, extraClass = '') => {
       const btn = document.createElement('button');
@@ -751,11 +749,11 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
       const px = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
       const py = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
       const pctX = Number(((px / rect.width) * 100).toFixed(3));
-      const pctY = Number(((py / rect.height) * 100).toFixed(3));
+      const pxY = Number(py.toFixed(1));
 
       if (handleKind === 'p1') {
         shape.x1 = pctX;
-        shape.y1 = pctY;
+        shape.y1 = pxY;
         if (isConnectorKind(shape.kind)) {
           const nearBox = findNearbyTextbox(overlay, ev.clientX, ev.clientY, 16);
           highlightBindTarget(overlay, nearBox);
@@ -764,15 +762,15 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
         }
       } else if (handleKind === 'p2') {
         shape.x2 = pctX;
-        shape.y2 = pctY;
+        shape.y2 = pxY;
       } else if (handleKind === 'p12') {
         shape.x1 = pctX;
-        shape.y2 = pctY;
+        shape.y2 = pxY;
       } else if (handleKind === 'p21') {
         shape.x2 = pctX;
-        shape.y1 = pctY;
+        shape.y1 = pxY;
       } else if (handleKind === 'bend') {
-        const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, rect.width, rect.height);
+        const { x1, y1, x2, y2 } = resolveShapePx(shape, overlay, rect.width);
         const mx = (x1 + x2) / 2;
         const my = (y1 + y2) / 2;
         const dx = x2 - x1;
@@ -815,20 +813,20 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 
     const parts: string[] = [];
-    for (const st of data.overlay.strokes) parts.push(buildStrokeSvgMarkup(st, w, h));
-    if (previewStroke) parts.push(buildStrokeSvgMarkup(previewStroke, w, h));
+    for (const st of data.overlay.strokes) parts.push(buildStrokeSvgMarkup(st, w));
+    if (previewStroke) parts.push(buildStrokeSvgMarkup(previewStroke, w));
     for (const sh of data.overlay.shapes ?? []) {
       const isSel = selectedShape?.scopeKey === scopeKey && selectedShape.shapeId === sh.id;
-      parts.push(buildShapeSvgMarkup(sh, overlay, w, h, isSel));
+      parts.push(buildShapeSvgMarkup(sh, overlay, w, isSel));
     }
-    if (previewShape) parts.push(buildShapeSvgMarkup(previewShape, overlay, w, h, false));
+    if (previewShape) parts.push(buildShapeSvgMarkup(previewShape, overlay, w, false));
     svg.innerHTML = parts.join('');
     renderShapeHandles(scopeKey);
   }
 
   function applyBoxStyles(boxEl: HTMLElement, box: NoteTextbox) {
     boxEl.style.left = `${box.x}%`;
-    boxEl.style.top = `${box.y}%`;
+    boxEl.style.top = `${box.y}px`;
     const contentEl = boxEl.querySelector<HTMLElement>('.note-tb-content');
     if (contentEl) {
       contentEl.style.color = box.color;
@@ -903,10 +901,10 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
     let unboundAny = false;
     for (const sh of data.overlay.shapes ?? []) {
       if (sh.startBind?.boxId === boxId) {
-        if (rect.width > 0 && rect.height > 0) {
-          const resolved = resolveShapePx(sh, overlay, rect.width, rect.height);
+        if (rect.width > 0) {
+          const resolved = resolveShapePx(sh, overlay, rect.width);
           sh.x1 = Number(((resolved.x1 / rect.width) * 100).toFixed(3));
-          sh.y1 = Number(((resolved.y1 / rect.height) * 100).toFixed(3));
+          sh.y1 = Number(resolved.y1.toFixed(1));
         }
         delete sh.startBind;
         unboundAny = true;
@@ -1164,15 +1162,15 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
 
         const onMove = (ev: PointerEvent) => {
           const dxPct = ((ev.clientX - startX) / rect.width) * 100;
-          const dyPct = ((ev.clientY - startY) / rect.height) * 100;
+          const dyPx = ev.clientY - startY;
           if (!moved && (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2)) moved = true;
           const boxRect = boxEl.getBoundingClientRect();
           const maxX = Math.max(0, ((rect.width - boxRect.width - 4) / rect.width) * 100);
-          const maxY = Math.max(0, ((rect.height - boxRect.height - 4) / rect.height) * 100);
+          const maxY = Math.max(0, rect.height - boxRect.height - 4);
           box.x = Math.max(0, Math.min(maxX, Number((origX + dxPct).toFixed(2))));
-          box.y = Math.max(0, Math.min(maxY, Number((origY + dyPct).toFixed(2))));
+          box.y = Math.max(0, Math.min(maxY, Number((origY + dyPx).toFixed(1))));
           boxEl.style.left = `${box.x}%`;
-          boxEl.style.top = `${box.y}%`;
+          boxEl.style.top = `${box.y}px`;
           if (hasBoundShapes) renderSvg(scopeKey);
         };
         const onUp = () => {
@@ -1391,6 +1389,21 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
     handlesByScope.set(surface.scopeKey, handleLayer);
 
     const data = stateByScope.get(surface.scopeKey)!;
+    // One-time migration for any in-progress legacy notes stored with % Y coordinates
+    if (data.yUnit !== 'px' && hasAnyNoteContent(data)) {
+      const initH = Math.max(1, overlay.getBoundingClientRect().height);
+      for (const b of data.overlay.textboxes) b.y = Number(((b.y / 100) * initH).toFixed(1));
+      for (const st of data.overlay.strokes) {
+        st.points = st.points.map(([x, y, p]) => [x, Number(((y / 100) * initH).toFixed(1)), p]);
+      }
+      for (const sh of data.overlay.shapes ?? []) {
+        sh.y1 = Number(((sh.y1 / 100) * initH).toFixed(1));
+        sh.y2 = Number(((sh.y2 / 100) * initH).toFixed(1));
+      }
+      data.yUnit = 'px';
+    } else if (data.yUnit !== 'px') {
+      data.yUnit = 'px';
+    }
     for (const box of data.overlay.textboxes) {
       renderBoxElement(surface.scopeKey, box, overlay);
     }
@@ -1422,7 +1435,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
           const shapes = data.overlay.shapes ?? [];
           let hit: NoteShape | null = null;
           for (let i = shapes.length - 1; i >= 0; i--) {
-            if (hitTestShape(shapes[i], overlay, px, py, rect.width, rect.height, 10)) {
+            if (hitTestShape(shapes[i], overlay, px, py, rect.width, 10)) {
               hit = shapes[i];
               break;
             }
@@ -1438,9 +1451,9 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
           // Drag entire shape body to move
           const startX = e.clientX;
           const startY = e.clientY;
-          const resolved = resolveShapePx(hit, overlay, rect.width, rect.height);
+          const resolved = resolveShapePx(hit, overlay, rect.width);
           const origX1 = (resolved.x1 / rect.width) * 100;
-          const origY1 = (resolved.y1 / rect.height) * 100;
+          const origY1 = resolved.y1;
           const origX2 = hit.x2;
           const origY2 = hit.y2;
           const preSnap = captureHistorySnapshot();
@@ -1454,11 +1467,11 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
             }
             if (!moved) return;
             const dxPct = ((ev.clientX - startX) / rect.width) * 100;
-            const dyPct = ((ev.clientY - startY) / rect.height) * 100;
+            const dyPx = ev.clientY - startY;
             hit!.x1 = Number((origX1 + dxPct).toFixed(3));
-            hit!.y1 = Number((origY1 + dyPct).toFixed(3));
+            hit!.y1 = Number((origY1 + dyPx).toFixed(1));
             hit!.x2 = Number((origX2 + dxPct).toFixed(3));
-            hit!.y2 = Number((origY2 + dyPct).toFixed(3));
+            hit!.y2 = Number((origY2 + dyPx).toFixed(1));
             renderSvg(surface.scopeKey);
           };
           const onUp = () => {
@@ -1483,9 +1496,9 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
         if (currentTool === 'text') {
           e.preventDefault();
           const maxX = Math.max(0, ((rect.width - 120) / rect.width) * 100);
-          const maxY = Math.max(0, ((rect.height - 56) / rect.height) * 100);
+          const maxY = Math.max(0, rect.height - 56);
           const x = Math.max(0.5, Math.min(maxX, Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(2))));
-          const y = Math.max(0.5, Math.min(maxY, Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(2))));
+          const y = Math.max(4, Math.min(maxY, Number((e.clientY - rect.top).toFixed(1))));
           pushUndo();
           const newBox: NoteTextbox = {
             id: crypto.randomUUID(),
@@ -1509,9 +1522,9 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
         if (currentTool === 'pen' || currentTool === 'pencil' || currentTool === 'highlighter') {
           e.preventDefault();
           overlay.setPointerCapture(e.pointerId);
-          const toPct = (ev: PointerEvent): [number, number, number] => [
+          const toPoint = (ev: PointerEvent): [number, number, number] => [
             Number((((ev.clientX - rect.left) / rect.width) * 100).toFixed(3)),
-            Number((((ev.clientY - rect.top) / rect.height) * 100).toFixed(3)),
+            Number((ev.clientY - rect.top).toFixed(1)),
             Number((ev.pressure || 0.5).toFixed(2)),
           ];
           const stroke: NoteStroke = {
@@ -1519,12 +1532,12 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
             tool: currentTool,
             color: prefs.color,
             size: prefs.strokeSize,
-            points: [toPct(e)],
+            points: [toPoint(e)],
           };
           renderSvg(surface.scopeKey, stroke);
 
           const onMove = (ev: PointerEvent) => {
-            stroke.points.push(toPct(ev));
+            stroke.points.push(toPoint(ev));
             renderSvg(surface.scopeKey, stroke);
           };
           const onUp = () => {
@@ -1548,7 +1561,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
           e.preventDefault();
           overlay.setPointerCapture(e.pointerId);
           const x1 = Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(3));
-          const y1 = Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(3));
+          const y1 = Number((e.clientY - rect.top).toFixed(1));
           const nearBoxId = isConnectorKind(prefs.shapeKind)
             ? findNearbyTextbox(overlay, e.clientX, e.clientY, 16)
             : null;
@@ -1567,7 +1580,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
           const updateEnd = (ev: PointerEvent) => {
             let ex = ev.clientX - rect.left;
             let ey = ev.clientY - rect.top;
-            const resolved = resolveShapePx(shape, overlay, rect.width, rect.height);
+            const resolved = resolveShapePx(shape, overlay, rect.width);
             const sx = resolved.x1;
             const sy = resolved.y1;
             if (ev.shiftKey) {
@@ -1585,7 +1598,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
               }
             }
             shape.x2 = Number((Math.max(0, Math.min(rect.width, ex)) / rect.width * 100).toFixed(3));
-            shape.y2 = Number((Math.max(0, Math.min(rect.height, ey)) / rect.height * 100).toFixed(3));
+            shape.y2 = Number(Math.max(0, Math.min(rect.height, ey)).toFixed(1));
           };
 
           const onMove = (ev: PointerEvent) => {
@@ -1598,7 +1611,7 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
             overlay.removeEventListener('pointerup', onUp);
             overlay.removeEventListener('pointercancel', onUp);
             updateEnd(ev);
-            const resolved = resolveShapePx(shape, overlay, rect.width, rect.height);
+            const resolved = resolveShapePx(shape, overlay, rect.width);
             const pxDist = Math.hypot(resolved.x2 - resolved.x1, resolved.y2 - resolved.y1);
             if (pxDist >= 6) {
               pushUndo();
@@ -1627,8 +1640,8 @@ export function mountExamNotes(options: ExamNotesOptions): ExamNotesController {
             const py = ev.clientY - rect.top;
             const beforeStrokes = data.overlay.strokes.length;
             const beforeShapes = (data.overlay.shapes ?? []).length;
-            data.overlay.strokes = data.overlay.strokes.filter(st => !hitTestStroke(st, px, py, rect.width, rect.height, 14));
-            data.overlay.shapes = (data.overlay.shapes ?? []).filter(sh => !hitTestShape(sh, overlay, px, py, rect.width, rect.height, 14));
+            data.overlay.strokes = data.overlay.strokes.filter(st => !hitTestStroke(st, px, py, rect.width, 14));
+            data.overlay.shapes = (data.overlay.shapes ?? []).filter(sh => !hitTestShape(sh, overlay, px, py, rect.width, 14));
             if (data.overlay.strokes.length !== beforeStrokes || data.overlay.shapes.length !== beforeShapes) {
               erasedAny = true;
               renderSvg(surface.scopeKey);

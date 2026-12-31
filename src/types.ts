@@ -116,6 +116,8 @@ export interface NoteLayoutSnapshot {
 }
 export interface QuestionNoteData {
   layout?: NoteLayoutSnapshot;
+  /** Vertical coordinate unit: 'px' (current, immune to bottom height growth like explanation reveal) or undefined (legacy %) */
+  yUnit?: 'px';
   overlay: {
     textboxes: NoteTextbox[];
     strokes: NoteStroke[];
@@ -160,6 +162,7 @@ export interface AppData {
     examPresets?: ExamPreset[];
     examSets?: ExamSet[];
     questionReports?: QuestionReport[];
+    ignoredDuplicatePairs?: string[];
   };
   version: 1;
   revision: number;

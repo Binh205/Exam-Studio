@@ -1,5 +1,15 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 31/12/2026 — Exam Studio 0.6.4: Lưu cặp đã bỏ qua khi Rà trùng, Sửa lệch vị trí Ghi chú & Sửa Navbar phòng thi Dark Mode
+
+- **Lưu vĩnh viễn các cặp câu hỏi đã xác nhận "Không trùng (Bỏ qua)" khi Rà trùng** (`src/main.ts`, `src/types.ts`):
+  - Lưu danh sách cặp đã bỏ qua vào `preferences.ignoredDuplicatePairs` để nút `Rà trùng (N)` giảm số ngay lập tức sau khi bấm **Không trùng (Bỏ qua)** và không báo lại các cặp đã xác nhận không trùng trong các lần rà sau.
+- **Sửa lỗi nét vẽ, hình khối và textbox bị tụt xuống khi mở hộp Giải thích** (`src/notes.ts`, `src/types.ts`):
+  - Chuyển trục dọc `Y` của dữ liệu ghi chú sang lưu bằng pixel tuyệt đối tính từ mép trên trang (`yUnit: 'px'`) thay vì tỷ lệ `%` tổng chiều cao trang, kèm tự động chuyển đổi cho các ghi chú cũ đang mở. Khi chọn đáp án làm bung hộp Giải thích ở phía dưới, mọi nét gạch `X`, mũi tên, hình khối và textbox phía trên đều đứng yên chính xác từng pixel.
+- **Sửa lỗi dải blur ngang Dark Mode & thanh Navbar phòng thi đè lên nội dung khi cuộn** (`src/style.css`):
+  - Giới hạn `backdrop-filter: blur(12px)` ở Dark Mode chỉ áp dụng cho thanh header đầy đủ (`:not(.is-scrolled):not([data-exam-view])`) và tắt blur trên khung `<header>` ngoài viên pill để loại bỏ dải mờ ngang cắt qua đầu câu hỏi.
+  - Chuyển `.app-header[data-exam-view]` từ `position: fixed` sang `position: relative` (với `padding-top: 12px` cho `.exam-main`) để thanh pill không bao giờ che mất `Câu X / N`, `Ghi chú`, `Báo lỗi` hay `Đề bài chung` khi cuộn trang.
+
 ## 24/12/2026 — Exam Studio 0.6.3: Báo lỗi câu hỏi, Đánh số dòng Code, Navbar Pill phòng thi & Ghi chú / Vẽ nháp trực tiếp theo câu hỏi
 
 - **Báo lỗi câu hỏi & Danh sách "Câu bị báo lỗi" mở Workspace sửa trực tiếp** (`src/main.ts`, `src/types.ts`, `src/style.css`):
