@@ -1,5 +1,11 @@
 # Exam Studio — Ghi chú thay đổi
 
+## 31/12/2026 — Exam Studio 0.6.5: Sửa lỗi chồng 2 scrollbar trong khối Code & lệch cột số dòng ở Ngân hàng
+
+- **Loại bỏ thanh cuộn dọc lồng nhau bên trong khối Code** (`src/style.css`):
+  - Chuyển `.code-body` sang `align-items: flex-start` + `overflow-x: hidden` và đặt rõ `overflow-y: hidden` cho `.code-source` (cả ở câu đơn lẫn đề bài chung của nhóm `.bank-group-passage .code-body`).
+  - Khắc phục tình trạng trình duyệt tự suy `overflow-y: auto` trên `.code-source` gây chồng 2 thanh scrollbar dọc song song và lệch cột số dòng (`.code-gutter`) khi cuộn code dài trong Ngân hàng.
+
 ## 31/12/2026 — Exam Studio 0.6.4: Lưu cặp đã bỏ qua khi Rà trùng, Sửa lệch vị trí Ghi chú & Sửa Navbar phòng thi Dark Mode
 
 - **Lưu vĩnh viễn các cặp câu hỏi đã xác nhận "Không trùng (Bỏ qua)" khi Rà trùng** (`src/main.ts`, `src/types.ts`):
