@@ -1553,7 +1553,7 @@ function bankView(): string {
       ${button('bank-next', 'Sau ›', 'secondary bank-page-btn', bankPage >= pages - 1 ? 'disabled' : '')}
     </nav>
   </div>`;
-  const dupCount = findBankDuplicates(subject.questions).length;
+  const dupCount = activeBankDuplicates(subject).length;
   const reportedCount = resolveSubjectReports(subject).length;
   const revealTip = bankRevealAll ? 'Đang hiện sẵn đáp án — bấm để ẩn' : 'Hiện sẵn đáp án cho tất cả câu';
   const dupBtn = dupCount ? button('open-dup-compare', `Rà trùng (${dupCount})`, 'secondary dup-alert-btn') : button('open-dup-compare', 'Rà trùng');
@@ -3279,6 +3279,21 @@ function annotateDupComparison(dialog: Element) {
   };
   leftOpts.forEach(el => markOpt(el, rightSet.has(normOpt(el))));
   rightOpts.forEach(el => markOpt(el, leftSet.has(normOpt(el))));
+}
+
+function duplicatePairKey(subId: string, idA: string, idB: string): string {
+  return idA < idB ? `${subId}::${idA}::${idB}` : `${subId}::${idB}::${idA}`;
+}
+
+function ignoredDuplicateSet(source: AppData = data): Set<string> {
+  return new Set(source.preferences?.ignoredDuplicatePairs ?? []);
+}
+
+function activeBankDuplicates(subject: Subject): BankDuplicatePair[] {
+  const ignored = ignoredDuplicateSet();
+  const pairs = findBankDuplicates(subject.questions);
+  if (!ignored.size) return pairs;
+  return pairs.filter(p => !ignored.has(duplicatePairKey(subject.id, p.left.id, p.right.id)));
 }
 
 function showDupCompareDialog() {
@@ -5872,7 +5887,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'open-dup-compare': {
       const subject = currentSubject();
       if (!subject) throw new Error('Chưa chọn môn học.');
-      const pairs = findBankDuplicates(subject.questions);
+      const pairs = activeBankDuplicates(subject);
       if (!pairs.length) { notify('Ngân hàng môn này không có câu hỏi trùng lặp nào!'); break; }
       dupCompare = { subjectId: subject.id, pairs, index: 0, confirmSide: null };
       showDupCompareDialog();
@@ -5886,7 +5901,9 @@ async function handleAction(action: string, element: HTMLElement) {
       const subject = data.subjects.find(s => s.id === attempt.subjectId);
       if (!currentQ || !subject) throw new Error('Không tìm thấy môn học gốc trong ngân hàng.');
       const bankSelf = subject.questions.find(q => q.id === currentQ.id) ?? currentQ;
-      const pairs = findDuplicatesForQuestion(bankSelf, subject.questions);
+      const ignored = ignoredDuplicateSet();
+      const pairs = findDuplicatesForQuestion(bankSelf, subject.questions)
+        .filter(p => !ignored.has(duplicatePairKey(subject.id, p.left.id, p.right.id)));
       if (!pairs.length) {
         notify('Không tìm thấy câu trùng lặp nào khác với câu này trong ngân hàng.');
         break;
@@ -6042,8 +6059,19 @@ async function handleAction(action: string, element: HTMLElement) {
     case 'dup-next': if (dupCompare && dupCompare.index < dupCompare.pairs.length - 1) { dupCompare.index++; dupCompare.confirmSide = null; showDupCompareDialog(); } break;
     case 'dup-skip': {
       if (!dupCompare) break;
+      const pair = dupCompare.pairs[dupCompare.index];
+      const targetSubjectId = dupCompare.subjectId;
+      if (pair) {
+        const pairKey = duplicatePairKey(targetSubjectId, pair.left.id, pair.right.id);
+        await commit(draft => {
+          const prefs = ensurePreferences(draft);
+          const list = prefs.ignoredDuplicatePairs ?? [];
+          if (!list.includes(pairKey)) prefs.ignoredDuplicatePairs = [...list, pairKey];
+        });
+      }
       dupCompare.pairs.splice(dupCompare.index, 1);
       dupCompare.confirmSide = null;
+      render();
       showDupCompareDialog();
       break;
     }
