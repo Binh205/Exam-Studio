@@ -67,7 +67,7 @@
 [data-theme='dark'] body {
   background: var(--bg);
 }
-[data-theme='dark'] .app-header {
+[data-theme='dark'] .app-header:not(.is-scrolled):not([data-exam-view]) {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -386,6 +386,8 @@ textarea { min-height: 220px; resize: vertical; font-family: 'JetBrains Mono', m
 .app-header.is-scrolled {
   background: transparent;
   border-bottom-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   padding-top: 10px;
   pointer-events: none;
 }
@@ -2299,14 +2301,13 @@ html:has(.palette-drawer) {
 }
 
 .app-header[data-exam-view] {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 50;
+  position: relative;
+  z-index: 30;
   height: auto;
   background: transparent;
   border-bottom-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   padding-top: 10px;
   pointer-events: none;
 }
@@ -2377,8 +2378,8 @@ html:has(.palette-drawer) {
 .exam-main:has(.exam-workspace) {
   max-width: none;
   width: 100%;
-  min-height: 100dvh;
-  padding-top: calc(var(--header-h, 58px) + 12px);
+  min-height: calc(100dvh - 58px);
+  padding-top: 12px;
   padding-bottom: 84px;
 }
 .exam-main:has(.exam-workspace) .question-panel {
